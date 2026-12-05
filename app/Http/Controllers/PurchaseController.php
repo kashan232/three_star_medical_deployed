@@ -307,7 +307,7 @@ class PurchaseController extends Controller
                 $hasBatch = !empty($rawBatch) && !in_array(strtoupper($rawBatch), ['NO-BATCH', 'NO BATCH', 'N/A', 'NONE']);
                 $hasExp   = !empty($item->exp_date);
 
-                if ($hasBatch || $hasExp) {
+                if (true) { // Always create batch (NO-BATCH if no batch/expiry provided)
                     $batchNumber = $hasBatch ? $rawBatch : 'NO-BATCH';
                     \App\Models\ProductBatch::updateOrCreate(
                         [

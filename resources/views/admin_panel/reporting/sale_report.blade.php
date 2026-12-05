@@ -412,10 +412,10 @@
                     @if(auth()->user() && auth()->user()->isSuperAdmin())
                     <div class="filter-group" style="flex: 1; min-width: 130px; max-width: 170px;">
                         <label>Branch</label>
-                        <select id="filterBranch" class="select2-product">
-                            <option value="all">All Branches</option>
+                        <select id="filterBranch" class="select2-product" data-default-branch="{{ $activeBranchId ?? 'all' }}">
+                            <option value="all" {{ empty($activeBranchId) ? 'selected' : '' }}>All Branches</option>
                             @foreach($branches ?? \App\Models\Branch::orderBy('name')->get() as $b)
-                                <option value="{{ $b->id }}">{{ $b->name }}</option>
+                                <option value="{{ $b->id }}" {{ (string) ($activeBranchId ?? '') === (string) $b->id ? 'selected' : '' }}>{{ $b->name }}</option>
                             @endforeach
                         </select>
                     </div>
@@ -887,7 +887,8 @@
                 $('#filterProduct').val('all').trigger('change.select2');
                 $('#filterVendor').val('all').trigger('change.select2');
                 if ($('#filterBranch').length) {
-                    $('#filterBranch').val('all').trigger('change.select2');
+                    const defaultBranch = document.getElementById('filterBranch').dataset.defaultBranch;
+                    $('#filterBranch').val(defaultBranch).trigger('change.select2');
                 }
                 updateFilters();
 

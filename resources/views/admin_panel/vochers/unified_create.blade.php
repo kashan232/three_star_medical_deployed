@@ -650,6 +650,7 @@
                                         <select name="party_type" id="crvPartyType" class="input-modern" onchange="onCrvPartyTypeChange(this.value)" required>
                                             <option value="customer" selected>Customer</option>
                                             <option value="vendor">Vendor</option>
+                                            <option value="account">Bank / Cash (Contra)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -667,6 +668,14 @@
                                             <optgroup label="Vendors / Suppliers" id="crvVendorGroup" style="display:none;">
                                                 @foreach($vendors as $vItem)
                                                     <option value="vendor_{{ $vItem->id }}" data-balance="{{ $vItem->previous_balance }}" data-type="vendor">2-02-010-{{ str_pad($vItem->id, 5, '0', STR_PAD_LEFT) }} - {{ $vItem->name }}</option>
+                                                @endforeach
+                                            </optgroup>
+                                            <optgroup label="Bank / Cash Accounts" id="crvAccountGroup" style="display:none;">
+                                                @foreach($bankAccounts as $bAcc)
+                                                    <option value="account_{{ $bAcc->id }}" data-balance="{{ $bAcc->calculated_balance }}" data-type="bank">{{ $bAcc->account_code ?? '1-02-052' }} - {{ $bAcc->title }}</option>
+                                                @endforeach
+                                                @foreach($cashAccounts as $cAcc)
+                                                    <option value="account_{{ $cAcc->id }}" data-balance="{{ $cAcc->calculated_balance }}" data-type="cash">{{ $cAcc->account_code ?? '1-02-040' }} - {{ $cAcc->title }}</option>
                                                 @endforeach
                                             </optgroup>
                                         </select>
@@ -711,6 +720,7 @@
                                         <select name="party_type" id="brvPartyType" class="input-modern" onchange="onBrvPartyTypeChange(this.value)" required>
                                             <option value="customer" selected>Customer</option>
                                             <option value="vendor">Vendor</option>
+                                            <option value="account">Cash / Bank (Contra)</option>
                                         </select>
                                     </div>
                                 </div>
@@ -728,6 +738,14 @@
                                             <optgroup label="Vendors / Suppliers" id="brvVendorGroup" style="display:none;">
                                                 @foreach($vendors as $vItem)
                                                     <option value="vendor_{{ $vItem->id }}" data-balance="{{ $vItem->previous_balance }}" data-type="vendor">2-02-010-{{ str_pad($vItem->id, 5, '0', STR_PAD_LEFT) }} - {{ $vItem->name }}</option>
+                                                @endforeach
+                                            </optgroup>
+                                            <optgroup label="Cash / Bank Accounts" id="brvAccountGroup" style="display:none;">
+                                                @foreach($cashAccounts as $cAcc)
+                                                    <option value="account_{{ $cAcc->id }}" data-balance="{{ $cAcc->calculated_balance }}" data-type="cash">{{ $cAcc->account_code ?? '1-02-040' }} - {{ $cAcc->title }}</option>
+                                                @endforeach
+                                                @foreach($bankAccounts as $bAcc)
+                                                    <option value="account_{{ $bAcc->id }}" data-balance="{{ $bAcc->calculated_balance }}" data-type="bank">{{ $bAcc->account_code ?? '1-02-052' }} - {{ $bAcc->title }}</option>
                                                 @endforeach
                                             </optgroup>
                                         </select>
@@ -1197,13 +1215,18 @@ function initAccountBalanceBadges() {
 function onCrvPartyTypeChange(val) {
     var custOpt = $('#crvCustomerGroup');
     var vendOpt = $('#crvVendorGroup');
-    var isVendor = (val === 'vendor');
+    var accOpt  = $('#crvAccountGroup');
+    var isVendor  = (val === 'vendor');
+    var isAccount = (val === 'account');
     
-    custOpt.toggle(!isVendor);
+    custOpt.toggle(!isVendor && !isAccount);
     vendOpt.toggle(isVendor);
+    accOpt.toggle(isAccount);
 
-    var placeholderText = isVendor ? "-- Search Vendor --" : "-- Search Customer --";
-    var labelText = isVendor ? '<i class="fas fa-truck me-1"></i> Credit Vendor <span class="text-danger">*</span>' : '<i class="fas fa-user-check me-1"></i> Credit Customer <span class="text-danger">*</span>';
+    var placeholderText = isAccount ? "-- Search Bank / Cash Account --" : (isVendor ? "-- Search Vendor --" : "-- Search Customer --");
+    var labelText = isAccount
+        ? '<i class="fas fa-exchange-alt me-1"></i> Credit Bank / Cash Account <span class="text-danger">*</span>'
+        : (isVendor ? '<i class="fas fa-truck me-1"></i> Credit Vendor <span class="text-danger">*</span>' : '<i class="fas fa-user-check me-1"></i> Credit Customer <span class="text-danger">*</span>');
     
     $('#crvPartyLabel').html(labelText);
     $('#crvPartyPlaceholder').text(placeholderText);
@@ -1225,13 +1248,18 @@ function onCrvPartyTypeChange(val) {
 function onBrvPartyTypeChange(val) {
     var custOpt = $('#brvCustomerGroup');
     var vendOpt = $('#brvVendorGroup');
-    var isVendor = (val === 'vendor');
+    var accOpt  = $('#brvAccountGroup');
+    var isVendor  = (val === 'vendor');
+    var isAccount = (val === 'account');
     
-    custOpt.toggle(!isVendor);
+    custOpt.toggle(!isVendor && !isAccount);
     vendOpt.toggle(isVendor);
+    accOpt.toggle(isAccount);
 
-    var placeholderText = isVendor ? "-- Search Vendor --" : "-- Search Customer --";
-    var labelText = isVendor ? '<i class="fas fa-truck me-1"></i> Credit Vendor <span class="text-danger">*</span>' : '<i class="fas fa-user-check me-1"></i> Credit Customer <span class="text-danger">*</span>';
+    var placeholderText = isAccount ? "-- Search Cash / Bank Account --" : (isVendor ? "-- Search Vendor --" : "-- Search Customer --");
+    var labelText = isAccount
+        ? '<i class="fas fa-exchange-alt me-1"></i> Credit Cash / Bank Account <span class="text-danger">*</span>'
+        : (isVendor ? '<i class="fas fa-truck me-1"></i> Credit Vendor <span class="text-danger">*</span>' : '<i class="fas fa-user-check me-1"></i> Credit Customer <span class="text-danger">*</span>');
     
     $('#brvPartyLabel').html(labelText);
     $('#brvPartyPlaceholder').text(placeholderText);

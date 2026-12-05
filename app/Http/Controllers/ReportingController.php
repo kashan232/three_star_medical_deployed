@@ -1333,6 +1333,20 @@ class ReportingController extends Controller
         return view('admin_panel.reporting.sale_report', compact('vendors', 'branches', 'isSuperAdmin'));
     }
 
+    protected function resolveSaleReportBranchId(Request $request): ?int
+    {
+        if (! $this->isSuperAdmin()) {
+            return $this->getBranchId();
+        }
+
+        $requestedBranchId = $request->input('branch_id');
+        if ($requestedBranchId === null || $requestedBranchId === '') {
+            return $this->getBranchId();
+        }
+
+        return $requestedBranchId === 'all' ? null : (int) $requestedBranchId;
+    }
+
     /**
      * Resolves a vendor ID to associated product IDs.
      * Sources:
@@ -1425,12 +1439,7 @@ class ReportingController extends Controller
         $productId   = $request->product_id;
         $vendorId    = $request->vendor_id;
 
-        $reqBranchId = $request->input('branch_id');
-        if ($reqBranchId !== null && $reqBranchId !== '') {
-            $branchId = ($reqBranchId === 'all') ? null : (int)$reqBranchId;
-        } else {
-            $branchId = $this->getBranchId();
-        }
+        $branchId = $this->resolveSaleReportBranchId($request);
 
         $vendorProductIds = ($vendorId && $vendorId !== 'all') ? $this->getVendorProductIds($vendorId) : [];
 
@@ -1706,12 +1715,7 @@ class ReportingController extends Controller
         $productId   = $request->product_id;
         $vendorId    = $request->vendor_id;
 
-        $reqBranchId = $request->input('branch_id');
-        if ($reqBranchId !== null && $reqBranchId !== '') {
-            $branchId = ($reqBranchId === 'all') ? null : (int)$reqBranchId;
-        } else {
-            $branchId = $this->getBranchId();
-        }
+        $branchId = $this->resolveSaleReportBranchId($request);
 
         $vendorProductIds = ($vendorId && $vendorId !== 'all') ? $this->getVendorProductIds($vendorId) : [];
 

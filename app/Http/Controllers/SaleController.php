@@ -1259,6 +1259,7 @@ class SaleController extends Controller
             
             $sale->total_amount_Words = $request->total_amount_Words;
             $sale->sale_status = $status;
+            $sale->is_gst_invoice = $request->boolean('is_gst_invoice');
             $sale->enable_hs_code = $request->enable_hs_code ? 1 : 0;
             $sale->branch_id   = (int) $branchId;
             $sale->mode        = $normalizedMode;

@@ -149,7 +149,7 @@ body.hide-dc-date #dc-date-container{display:none!important;}
     <div class="co-info">
       <strong>THREE STARS MEDICAL SUPPLIES :</strong> {{ $dc->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore..' }}<br>
       <strong>Phone :</strong> {{ $dc->branch->number ?? '042-37353433' }}<br>
-      <strong>WhatsApp # :</strong> {{ $dc->branch->whatsapp ?? '0300-4811' }}
+      <strong>WhatsApp # :</strong> 0300-4811178
     </div>
   </div>
 

@@ -1977,7 +1977,15 @@ class VoucherController extends Controller
                 $partyType = $request->party_type ?? 'customer';
                 $targetStr = $request->party_id ?? $request->customer_id ?? '';
 
-                if ($partyType === 'vendor' || str_starts_with((string) $targetStr, 'vendor_')) {
+                if ($partyType === 'account' || str_starts_with((string) $targetStr, 'account_')) {
+                    $accId = (int) str_replace('account_', '', (string) $targetStr);
+                    if ($accId <= 0) {
+                        throw new \InvalidArgumentException('Please select a valid Cash / Bank account.');
+                    }
+                    $headerData['party_type'] = null;
+                    $headerData['party_id']   = null;
+                    $creditAccountId          = $accId;
+                } elseif ($partyType === 'vendor' || str_starts_with((string) $targetStr, 'vendor_')) {
                     $vId = (int) str_replace('vendor_', '', (string) $targetStr);
                     $headerData['party_type'] = Vendor::class;
                     $headerData['party_id']   = $vId;
@@ -2012,7 +2020,15 @@ class VoucherController extends Controller
                 $partyType = $request->party_type ?? 'customer';
                 $targetStr = $request->party_id ?? $request->customer_id ?? '';
 
-                if ($partyType === 'vendor' || str_starts_with((string) $targetStr, 'vendor_')) {
+                if ($partyType === 'account' || str_starts_with((string) $targetStr, 'account_')) {
+                    $accId = (int) str_replace('account_', '', (string) $targetStr);
+                    if ($accId <= 0) {
+                        throw new \InvalidArgumentException('Please select a valid Cash / Bank account.');
+                    }
+                    $headerData['party_type'] = null;
+                    $headerData['party_id']   = null;
+                    $creditAccountId          = $accId;
+                } elseif ($partyType === 'vendor' || str_starts_with((string) $targetStr, 'vendor_')) {
                     $vId = (int) str_replace('vendor_', '', (string) $targetStr);
                     $headerData['party_type'] = Vendor::class;
                     $headerData['party_id']   = $vId;

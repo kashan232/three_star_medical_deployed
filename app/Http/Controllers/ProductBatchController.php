@@ -160,7 +160,7 @@ class ProductBatchController extends Controller
                 $qtyStr = rtrim(rtrim((string)$piecesFloat, '0'), '.');
             }
 
-            $isNoExp = $b->exp_date && $b->exp_date->year >= 2090;
+            $isNoExp = !$b->exp_date || $b->exp_date->year >= 2090;
             $expDisp = $isNoExp ? 'No Expiry' : $b->exp_date->format('M Y');
             $expLabel = $isNoExp ? 'No Expiry' : $b->exp_date->format('d M Y');
             $isNoBatch = in_array(strtoupper(trim((string)$b->batch_number)), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '']);

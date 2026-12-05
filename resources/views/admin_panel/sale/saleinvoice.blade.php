@@ -155,7 +155,13 @@ if (!$logoSrc) {
   </div>
 
   <!-- TITLE -->
-  <div class="doc-title">Estimate</div>
+  @php
+    $gstInvoiceEnabled = $sale->is_gst_invoice !== null
+      ? (bool)$sale->is_gst_invoice
+      : (float)($sale->total_gst ?? 0) > 0;
+    $showTaxInvoiceHeading = $gstInvoiceEnabled && (bool)($sale->enable_hs_code ?? false);
+  @endphp
+  <div class="doc-title">{{ $showTaxInvoiceHeading ? 'Sales Tax Invoice' : 'Estimate Invoice' }}</div>
 
   <!-- PARTY + BARCODE -->
   <div class="party-meta">
@@ -276,10 +282,10 @@ if (!$logoSrc) {
         <td class="c"><strong>{{ $qtyDisp }}</strong></td>
         <td class="c">{{ $freeDisp }}</td>
         <td class="r">{{ number_format($item['price'], 2) }}</td>
-        <td class="r">{{ $item['discount_amount'] > 0 ? number_format($item['discount_amount'], 2) : 'â€”' }}</td>
+        <td class="r">{{ $item['discount_amount'] > 0 ? number_format($item['discount_amount'], 2) : '' }}</td>
         @if($hasGst)
-        <td class="c">{{ $gstPct > 0 ? (fmod($gstPct, 1) == 0 ? number_format($gstPct, 0).'%' : number_format($gstPct, 1).'%') : 'â€”' }}</td>
-        <td class="r">{{ $gstAmt > 0 ? number_format($gstAmt, 2) : 'â€”' }}</td>
+        <td class="c">{{ $gstPct > 0 ? (fmod($gstPct, 1) == 0 ? number_format($gstPct, 0).'%' : number_format($gstPct, 1).'%') : '' }}</td>
+        <td class="r">{{ $gstAmt > 0 ? number_format($gstAmt, 2) : '' }}</td>
         @endif
         <td class="r"><strong>{{ number_format($item['total'], 2) }}</strong></td>
       </tr>
@@ -290,7 +296,7 @@ if (!$logoSrc) {
         <td class="c">
           {{ $grandPackPieces > 0 ? "$grandBox.$grandPackPieces" : $grandBox }} <small>B.P</small>
         </td>
-        <td class="c">{{ $grandFree > 0 ? $grandFree : 'â€”' }}</td>
+        <td class="c">{{ $grandFree > 0 ? $grandFree : '' }}</td>
         @if($hasGst)
         <td colspan="4"></td>
         @else

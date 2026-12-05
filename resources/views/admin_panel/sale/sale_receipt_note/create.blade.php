@@ -739,8 +739,9 @@
 
                                         <div class="mt-auto bg-light p-3 rounded border">
                                             <div class="form-check form-switch d-flex align-items-center gap-2 mb-0">
+                                                <input type="hidden" name="is_gst_invoice" value="0">
                                                 <input class="form-check-input mt-0" type="checkbox" id="gst_invoice"
-                                                    name="is_gst_invoice" checked
+                                                    name="is_gst_invoice" value="1" checked
                                                     style="width: 2.2em; height: 1.1em; cursor:pointer;">
                                                 <label class="form-check-label fw-bold text-dark compact-lbl"
                                                     for="gst_invoice" style="cursor:pointer; padding-top:2px;">GST
