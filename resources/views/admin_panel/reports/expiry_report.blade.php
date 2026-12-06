@@ -401,6 +401,7 @@
                                         <ul class="dropdown-menu dropdown-menu-right shadow-sm border-0">
                                             <li><a class="dropdown-item" href="{{ route('batches.ledger', $batch->id) }}"><i class="las la-list-ul me-2"></i>View Ledger</a></li>
                                             <li><a class="dropdown-item" href="{{ route('product.batches', $batch->product_id) }}"><i class="las la-history me-2"></i>History</a></li>
+                                            <li><a class="dropdown-item text-primary" href="javascript:void(0)" data-id="{{ $batch->id }}" data-batch="{{ $batch->batch_number }}" data-mfg="{{ $batch->mfg_date ? \Carbon\Carbon::parse($batch->mfg_date)->format('Y-m-d') : '' }}" data-exp="{{ $batch->exp_date ? \Carbon\Carbon::parse($batch->exp_date)->format('Y-m-d') : '' }}" onclick="openEditBatchModal(this)"><i class="las la-edit me-2"></i>Edit Batch / Expiry</a></li>
                                             <li><a class="dropdown-item text-danger" href="javascript:void(0)" onclick="confirmDiscard({{ $batch->id }}, '{{ $batch->batch_number }}', {{ $batch->qty_remaining }})"><i class="las la-trash-alt me-2"></i>Discard Stock</a></li>
                                             <li><hr class="dropdown-divider"></li>
                                             <li><a class="dropdown-item" href="{{ route('products.edit', $batch->product_id) }}"><i class="las la-pen me-2"></i>Edit Product</a></li>
@@ -418,6 +419,36 @@
                         @endforelse
                     </tbody>
                 </table>
+            </div>
+        </div>
+    </div>
+
+    {{-- Edit Batch / Expiry Modal --}}
+    <div class="modal fade" id="editBatchModal" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content border-0 shadow-lg">
+                <div class="modal-header bg-primary text-white">
+                    <h5 class="modal-title fw-bold"><i class="las la-edit me-2"></i>Edit Batch & Expiry</h5>
+                    <button type="button" class="btn-close btn-close-white" data-dismiss="modal" data-bs-dismiss="modal" onclick="$('#editBatchModal').modal('hide')"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold">Batch / Lot Number</label>
+                        <input type="text" id="editBatchNumber" class="form-control" placeholder="Leave empty for NO-BATCH">
+                    </div>
+                    <div class="mb-3 d-none">
+                        <label class="form-label small fw-bold">MFG Date</label>
+                        <input type="date" id="editMfgDate" class="form-control">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label small fw-bold">Expiry Date</label>
+                        <input type="date" id="editExpDate" class="form-control">
+                    </div>
+                </div>
+                <div class="modal-footer bg-light">
+                    <button type="button" class="btn btn-secondary" data-dismiss="modal" data-bs-dismiss="modal" onclick="$('#editBatchModal').modal('hide')">Cancel</button>
+                    <button type="button" id="saveEditBatchBtn" class="btn btn-primary px-4">Save Changes</button>
+                </div>
             </div>
         </div>
     </div>
@@ -461,6 +492,57 @@
         });
 
         let selectedBatchId = null;
+
+        let editBatchId = null;
+        function openEditBatchModal(el) {
+            editBatchId = el.getAttribute('data-id');
+            const batchNo = el.getAttribute('data-batch') || '';
+            const mfgDate = (el.getAttribute('data-mfg') || '').substring(0, 10);
+            const expDate = (el.getAttribute('data-exp') || '').substring(0, 10);
+            const isNoBatch = !batchNo || ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE'].includes(batchNo.trim().toUpperCase());
+            document.getElementById('editBatchNumber').value = isNoBatch ? '' : batchNo;
+            const finalExp = (expDate && !expDate.startsWith('209')) ? expDate : '';
+            document.getElementById('editMfgDate').value = mfgDate;
+            document.getElementById('editExpDate').value = finalExp;
+            $('#editMfgDate').val(mfgDate);
+            $('#editExpDate').val(finalExp);
+            $('#editBatchModal').modal('show');
+        }
+
+        document.getElementById('saveEditBatchBtn').addEventListener('click', function() {
+            if (!editBatchId) return;
+            const btn = this;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="las la-spinner la-spin"></i> Saving...';
+
+            fetch(`/batches/${editBatchId}/update`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                },
+                body: JSON.stringify({
+                    batch_number: document.getElementById('editBatchNumber').value,
+                    mfg_date: document.getElementById('editMfgDate').value || null,
+                    exp_date: document.getElementById('editExpDate').value || null
+                })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    location.reload();
+                } else {
+                    alert(data.message || 'Error updating batch');
+                    btn.disabled = false;
+                    btn.innerHTML = 'Save Changes';
+                }
+            })
+            .catch(() => {
+                alert('Connection error');
+                btn.disabled = false;
+                btn.innerHTML = 'Save Changes';
+            });
+        });
 
         function confirmDiscard(id, batchNo, qty) {
             selectedBatchId = id;

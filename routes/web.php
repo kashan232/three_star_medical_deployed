@@ -569,6 +569,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/reports/expiry', [\App\Http\Controllers\ProductBatchController::class, 'expiryReport'])->name('reports.expiry');
     Route::get('/batches/product/{id}', [\App\Http\Controllers\ProductBatchController::class, 'getForProduct'])->name('batches.for.product');
     Route::get('/batches/{id}/ledger', [\App\Http\Controllers\ProductBatchController::class, 'batchLedger'])->name('batches.ledger');
+    Route::post('/batches/{id}/update', [\App\Http\Controllers\ProductBatchController::class, 'updateBatch'])->name('batches.update');
     Route::post('/batches/{id}/discard', [\App\Http\Controllers\ProductBatchController::class, 'discard'])->name('batches.discard');
 
 });

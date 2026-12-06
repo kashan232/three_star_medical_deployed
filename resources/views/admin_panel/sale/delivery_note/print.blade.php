@@ -203,6 +203,10 @@ body.hide-dc-date #dc-date-container{display:none!important;}
   </div>
 
   <!-- ITEMS TABLE -->
+  @php
+    $showLot = $dc->items->contains(fn($i) => !empty($i->lot_number) && !in_array(strtoupper(trim((string)$i->lot_number)), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-']));
+    $showExpiry = $dc->items->contains(fn($i) => !empty($i->exp_date) && \Carbon\Carbon::parse($i->exp_date)->year < 2090);
+  @endphp
   <table class="t">
     <thead>
       <tr>
@@ -212,8 +216,12 @@ body.hide-dc-date #dc-date-container{display:none!important;}
         <th style="width:75px;">HS Code</th>
         @endif
         <th style="width:52px;">Pack</th>
+        @if($showLot)
         <th style="width:76px;">Lot #</th>
+        @endif
+        @if($showExpiry)
         <th style="width:74px;">Expiry Date</th>
+        @endif
         <th class="r" style="width:44px;">Qty</th>
       </tr>
     </thead>
@@ -229,8 +237,19 @@ body.hide-dc-date #dc-date-container{display:none!important;}
         <td>{{ $item->product->hs_code ?? '-' }}</td>
         @endif
         <td>{{ $item->uom->name ?? ($item->uom_factor > 1 ? '1x' . (int)$item->uom_factor : ($item->product->unit->name ?? 'Piece')) }}</td>
-        <td>{{ $item->lot_number }}</td>
-        <td>{{ $item->exp_date ? \Carbon\Carbon::parse($item->exp_date)->format('d/m/Y') : '-' }}</td>
+        @if($showLot)
+        @php
+          $itemLot = trim((string)($item->lot_number ?? ''));
+          $isEmptyLot = empty($itemLot) || in_array(strtoupper($itemLot), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-']);
+        @endphp
+        <td>{{ $isEmptyLot ? '' : $itemLot }}</td>
+        @endif
+        @if($showExpiry)
+        @php
+          $isEmptyExp = empty($item->exp_date) || \Carbon\Carbon::parse($item->exp_date)->year >= 2090;
+        @endphp
+        <td>{{ $isEmptyExp ? '' : \Carbon\Carbon::parse($item->exp_date)->format('d/m/Y') }}</td>
+        @endif
         <td class="r">{{ number_format($item->total_pieces, 2) }}</td>
       </tr>
       @endforeach

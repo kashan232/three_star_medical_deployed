@@ -1212,127 +1212,87 @@ function initAccountBalanceBadges() {
     }, 200);
 }
 
+function filterSelect2Optgroups($select, activeGroupId, placeholderText, excludeVal) {
+    if (!$select.length) return;
+    if (!$select.data('cachedGroups')) {
+        $select.data('cachedGroups', $select.find('optgroup').detach());
+    }
+    var $groups = $select.data('cachedGroups');
+    $select.find('optgroup').remove();
+    var $active = $groups.filter('#' + activeGroupId).clone(true).show();
+    if (excludeVal) {
+        $active.find('option[value="' + excludeVal + '"]').remove();
+    }
+    $select.append($active);
+    $select.val('');
+    if ($select.hasClass('select2-hidden-accessible')) {
+        $select.select2('destroy');
+    }
+    $select.select2({
+        placeholder: placeholderText,
+        allowClear: true,
+        width: '100%'
+    });
+    $select.trigger('change');
+}
+
 function onCrvPartyTypeChange(val) {
-    var custOpt = $('#crvCustomerGroup');
-    var vendOpt = $('#crvVendorGroup');
-    var accOpt  = $('#crvAccountGroup');
     var isVendor  = (val === 'vendor');
     var isAccount = (val === 'account');
-    
-    custOpt.toggle(!isVendor && !isAccount);
-    vendOpt.toggle(isVendor);
-    accOpt.toggle(isAccount);
-
+    var activeId  = isAccount ? 'crvAccountGroup' : (isVendor ? 'crvVendorGroup' : 'crvCustomerGroup');
     var placeholderText = isAccount ? "-- Search Bank / Cash Account --" : (isVendor ? "-- Search Vendor --" : "-- Search Customer --");
     var labelText = isAccount
         ? '<i class="fas fa-exchange-alt me-1"></i> Credit Bank / Cash Account <span class="text-danger">*</span>'
         : (isVendor ? '<i class="fas fa-truck me-1"></i> Credit Vendor <span class="text-danger">*</span>' : '<i class="fas fa-user-check me-1"></i> Credit Customer <span class="text-danger">*</span>');
-    
+
     $('#crvPartyLabel').html(labelText);
     $('#crvPartyPlaceholder').text(placeholderText);
-
-    var $select = $('#crvPartyId');
-    $select.val('');
-    
-    if ($select.hasClass('select2-hidden-accessible')) {
-        $select.select2('destroy');
-    }
-    $select.select2({
-        placeholder: placeholderText,
-        allowClear: true,
-        width: '100%'
-    });
-    $select.trigger('change');
+    var excludeVal = (isAccount && $('#cash_account_id').val()) ? ('account_' + $('#cash_account_id').val()) : null;
+    filterSelect2Optgroups($('#crvPartyId'), activeId, placeholderText, excludeVal);
 }
 
 function onBrvPartyTypeChange(val) {
-    var custOpt = $('#brvCustomerGroup');
-    var vendOpt = $('#brvVendorGroup');
-    var accOpt  = $('#brvAccountGroup');
     var isVendor  = (val === 'vendor');
     var isAccount = (val === 'account');
-    
-    custOpt.toggle(!isVendor && !isAccount);
-    vendOpt.toggle(isVendor);
-    accOpt.toggle(isAccount);
-
+    var activeId  = isAccount ? 'brvAccountGroup' : (isVendor ? 'brvVendorGroup' : 'brvCustomerGroup');
     var placeholderText = isAccount ? "-- Search Cash / Bank Account --" : (isVendor ? "-- Search Vendor --" : "-- Search Customer --");
     var labelText = isAccount
         ? '<i class="fas fa-exchange-alt me-1"></i> Credit Cash / Bank Account <span class="text-danger">*</span>'
         : (isVendor ? '<i class="fas fa-truck me-1"></i> Credit Vendor <span class="text-danger">*</span>' : '<i class="fas fa-user-check me-1"></i> Credit Customer <span class="text-danger">*</span>');
-    
+
     $('#brvPartyLabel').html(labelText);
     $('#brvPartyPlaceholder').text(placeholderText);
-
-    var $select = $('#brvPartyId');
-    $select.val('');
-    
-    if ($select.hasClass('select2-hidden-accessible')) {
-        $select.select2('destroy');
-    }
-    $select.select2({
-        placeholder: placeholderText,
-        allowClear: true,
-        width: '100%'
-    });
-    $select.trigger('change');
+    var excludeVal = (isAccount && $('#bank_account_id').val()) ? ('account_' + $('#bank_account_id').val()) : null;
+    filterSelect2Optgroups($('#brvPartyId'), activeId, placeholderText, excludeVal);
 }
 
 function toggleCpvParty(val) {
-    var vendorOpt = $('#vendorOptGroup');
-    var expenseOpt = $('#expenseOptGroup');
-    var customerOpt = $('#customerOptGroup');
-    
-    vendorOpt.toggle(val === 'vendor');
-    expenseOpt.toggle(val === 'expense');
-    customerOpt.toggle(val === 'customer');
-
-    var placeholderText = "-- Search & Select --";
-    if (val === 'vendor') placeholderText = "-- Search Vendor --";
-    else if (val === 'expense') placeholderText = "-- Search Expense Account --";
-    else if (val === 'customer') placeholderText = "-- Search Customer --";
-
-    var $select = $('#cpvTargetId');
-    $select.val('');
-    if ($select.hasClass('select2-hidden-accessible')) {
-        $select.select2('destroy');
-    }
-    $select.select2({
-        placeholder: placeholderText,
-        allowClear: true,
-        width: '100%'
-    });
-    $select.trigger('change');
+    var activeId = (val === 'vendor') ? 'vendorOptGroup' : ((val === 'expense') ? 'expenseOptGroup' : 'customerOptGroup');
+    var placeholderText = (val === 'vendor') ? "-- Search Vendor --" : ((val === 'expense') ? "-- Search Expense Account --" : "-- Search Customer --");
+    filterSelect2Optgroups($('#cpvTargetId'), activeId, placeholderText);
 }
 var onCpvCategoryChange = toggleCpvParty;
 
 function toggleBpvParty(val) {
-    var vendorOpt = $('#bpvVendorGroup');
-    var expenseOpt = $('#bpvExpenseGroup');
-    var customerOpt = $('#bpvCustomerGroup');
-    
-    vendorOpt.toggle(val === 'vendor');
-    expenseOpt.toggle(val === 'expense');
-    customerOpt.toggle(val === 'cdr' || val === 'customer');
-
-    var placeholderText = "-- Search & Select --";
-    if (val === 'vendor') placeholderText = "-- Search Vendor --";
-    else if (val === 'expense') placeholderText = "-- Search Expense Account --";
-    else if (val === 'cdr' || val === 'customer') placeholderText = "-- Search Customer / CDR --";
-
-    var $select = $('#bpvTargetId');
-    $select.val('');
-    if ($select.hasClass('select2-hidden-accessible')) {
-        $select.select2('destroy');
-    }
-    $select.select2({
-        placeholder: placeholderText,
-        allowClear: true,
-        width: '100%'
-    });
-    $select.trigger('change');
+    var activeId = (val === 'vendor') ? 'bpvVendorGroup' : ((val === 'expense') ? 'bpvExpenseGroup' : 'bpvCustomerGroup');
+    var placeholderText = (val === 'vendor') ? "-- Search Vendor --" : ((val === 'expense') ? "-- Search Expense Account --" : "-- Search Customer / CDR --");
+    filterSelect2Optgroups($('#bpvTargetId'), activeId, placeholderText);
 }
 var onBpvCategoryChange = toggleBpvParty;
+
+$(document).ready(function() {
+    if ($('#crvPartyType').length) onCrvPartyTypeChange($('#crvPartyType').val());
+    if ($('#brvPartyType').length) onBrvPartyTypeChange($('#brvPartyType').val());
+    if ($('#cpvTargetType').length) toggleCpvParty($('#cpvTargetType').val());
+    if ($('#bpvTargetType').length) toggleBpvParty($('#bpvTargetType').val());
+
+    $('#cash_account_id').on('change', function() {
+        if ($('#crvPartyType').val() === 'account') onCrvPartyTypeChange('account');
+    });
+    $('#bank_account_id').on('change', function() {
+        if ($('#brvPartyType').val() === 'account') onBrvPartyTypeChange('account');
+    });
+});
 
 // ----------------------------------------------------
 // JV MULTI-PARTY DYNAMIC DATA & EVENT HANDLERS

@@ -161,15 +161,23 @@ class ProductBatchController extends Controller
             }
 
             $isNoExp = !$b->exp_date || $b->exp_date->year >= 2090;
-            $expDisp = $isNoExp ? 'No Expiry' : $b->exp_date->format('M Y');
-            $expLabel = $isNoExp ? 'No Expiry' : $b->exp_date->format('d M Y');
+            $expDisp = $isNoExp ? '' : $b->exp_date->format('M Y');
+            $expLabel = $isNoExp ? '' : $b->exp_date->format('d M Y');
             $isNoBatch = in_array(strtoupper(trim((string)$b->batch_number)), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '']);
-            $batchDisp = $isNoBatch ? 'No Batch' : "Batch {$b->batch_number}";
+
+            $labelParts = [];
+            if (!$isNoBatch) {
+                $labelParts[] = "Batch {$b->batch_number}";
+            }
+            if (!$isNoExp) {
+                $labelParts[] = "EXP: {$expDisp}";
+            }
+            $labelParts[] = "Qty: {$qtyStr}";
 
             return [
                 'id'            => $b->id,
-                'label'         => "{$batchDisp} | EXP: {$expDisp} | Qty: {$qtyStr}",
-                'batch_number'  => $isNoBatch ? 'No Batch' : $b->batch_number,
+                'label'         => implode(' | ', $labelParts),
+                'batch_number'  => $isNoBatch ? '' : $b->batch_number,
                 'exp_date'      => $b->exp_date ? $b->exp_date->format('Y-m-d') : '',
                 'exp_label'     => $expLabel,
                 'qty_remaining' => $b->qty_remaining,
@@ -517,5 +525,25 @@ class ProductBatchController extends Controller
         });
 
         return response()->json(['success' => true, 'message' => 'Batch stock cleared and movement recorded.']);
+    }
+
+    public function updateBatch(Request $request, $id)
+    {
+        $request->validate([
+            'batch_number' => 'nullable|string|max:100',
+            'mfg_date'     => 'nullable|date',
+            'exp_date'     => 'nullable|date',
+        ]);
+
+        $batch = ProductBatch::findOrFail($id);
+        $rawBatch = trim((string) $request->input('batch_number', ''));
+        $isNoBatch = empty($rawBatch) || in_array(strtoupper($rawBatch), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE']);
+
+        $batch->batch_number = $isNoBatch ? 'NO-BATCH' : $rawBatch;
+        $batch->mfg_date     = $request->filled('mfg_date') ? $request->input('mfg_date') : null;
+        $batch->exp_date     = $request->filled('exp_date') ? $request->input('exp_date') : null;
+        $batch->save();
+
+        return response()->json(['success' => true, 'message' => 'Batch details updated successfully.']);
     }
 }

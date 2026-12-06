@@ -420,13 +420,13 @@
                     @csrf
                     <input type="hidden" name="action" id="action" value="post">
                     <input type="hidden" name="draft_id" id="draft_id_input" value="{{ $sale->id }}">
-                    <input type="hidden" name="mode" value="{{ $sale->sale_status == 'booked' ? 'so' : 'sin' }}">
+                    <input type="hidden" name="mode" value="{{ ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'booked'])) ? 'so' : 'sin' }}">
 
                     <!-- Page Header Top -->
                     <div class="d-flex justify-content-between align-items-center mb-4">
                         <div>
                             <h1 class="page-title"><i class="bi bi-pencil-square me-2 text-primary"></i>
-                                Edit {{ $sale->sale_status == 'booked' ? 'Sale Order' : 'Sale Invoice Note' }}
+                                Edit {{ ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'booked'])) ? 'Sale Order' : 'Sale Invoice Note' }}
                             </h1>
                             <p class="page-subtitle mb-0">Modify existing outward stock record #{{ $sale->invoice_no }}</p>
                         </div>
@@ -663,8 +663,8 @@
                                                     </div>
                                                     <input type="hidden" name="gst_amount[]" class="gst-amount-row" value="{{ $item->gst_amount ?? 0 }}">
                                                 </td>
-                                                <td><input type="number" step="0.01" name="inc_tax[]" class="form-control inc-tax text-end row-input" value="{{ $item->incTax ?? 0 }}"></td>
-                                                <td><input type="number" step="0.01" name="adv_tax[]" class="form-control adv-tax text-end row-input" value="{{ $item->advTax ?? 0 }}"></td>
+                                                <td><input type="number" step="0.01" name="inc_tax[]" class="form-control inc-tax text-end row-input" value="{{ $item->inc_tax ?? 0 }}"></td>
+                                                <td><input type="number" step="0.01" name="adv_tax[]" class="form-control adv-tax text-end row-input" value="{{ $item->adv_tax ?? 0 }}"></td>
                                                 <td><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ $item->total + ($item->gst_amount ?? 0) + ($item->incTax ?? 0) + ($item->advTax ?? 0) }}"></td>
                                                 @if ($sale->sale_status != 'booked')
                                                     <td>
@@ -903,8 +903,8 @@
                 const incTaxPct = num($row.find('.inc-tax').val());
                 const advTaxPct = num($row.find('.adv-tax').val());
                 const incTaxAmt = subTotal * (incTaxPct / 100); // WHT: DEDUCTED
-                const advTaxAmt = subTotal * (advTaxPct / 100); // Adv: DEDUCTED
-                const netTotal = subTotal + gstAmt - incTaxAmt - advTaxAmt;
+                const advTaxAmt = subTotal * (advTaxPct / 100); // Adv: ADDED
+                const netTotal = subTotal + gstAmt - incTaxAmt + advTaxAmt;
 
                                 $row.find('.gst-amount-row').val(gstAmt.toFixed(2));
                 $row.find('.row-sub-total').val(subTotal.toFixed(2));
@@ -976,7 +976,7 @@
             }
 
             function addBlankRow() {
-                const isSoMode = "{{ $sale->sale_status == 'booked' }}";
+                const isSoMode = "{{ ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'booked'])) ? '1' : '' }}";
                 let batchHtml = !isSoMode ? `
                     <td><select name="batch_id[]" class="form-select batch-select2 row-input" style="width:100%"><option value="">Auto (FEFO)</option></select></td>
                     <td><input type="text" name="lot_no[]" class="form-control text-center row-input lot-no-display" placeholder="Auto" readonly></td>
@@ -1161,7 +1161,7 @@
                     data: $('#saleForm').serialize(),
                     success: function(res) {
                         Swal.fire({ icon: 'success', title: 'Success!', text: 'Transaction updated.', timer: 1500, showConfirmButton: false })
-                        .then(() => window.location.href = "{{ route('sale.receipt.index') }}");
+                        .then(() => window.location.href = ($('input[name="mode"]').val() === 'so') ? "{{ route('sale.order.index') }}" : "{{ route('sale.receipt.index') }}");
                     },
                     error: function(xhr) {
                         $btn.prop('disabled', false).html(ogHtml);

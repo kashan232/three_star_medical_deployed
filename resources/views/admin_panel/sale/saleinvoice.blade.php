@@ -207,6 +207,10 @@ if (!$logoSrc) {
     $grandFree = 0;
   @endphp
   <table class="items">
+    @php
+      $showLot = collect($saleItems)->contains(fn($i) => !empty($i['lot_number']) && !in_array(strtoupper(trim((string)$i['lot_number'])), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-']));
+      $showExpiry = collect($saleItems)->contains(fn($i) => !empty($i['exp_date']) && $i['exp_date'] !== '-' && !str_contains((string)$i['exp_date'], '2099'));
+    @endphp
     <thead>
       <tr>
         <th style="width:24px;">SR#</th>
@@ -215,8 +219,12 @@ if (!$logoSrc) {
         <th style="width:60px;">HS Code</th>
         @endif
         <th style="width:55px;">Packing</th>
+        @if($showExpiry)
         <th style="width:65px;">Expiry</th>
+        @endif
+        @if($showLot)
         <th style="width:60px;">Lot #</th>
+        @endif
         <th style="width:44px;">Qty</th>
         <th style="width:40px;">Free</th>
         <th style="width:68px;">Rate/Pc</th>
@@ -277,8 +285,20 @@ if (!$logoSrc) {
         <td class="c">{{ $item['hs_code'] ?? '-' }}</td>
         @endif
         <td class="c">{{ ($item['uom_name'] ?? '') ?: ($piecesPerBox > 1 ? '1X'.$piecesPerBox : (($item['unit'] ?? '') ?: 'Piece')) }}</td>
-        <td class="c">{{ $item['exp_date'] ?? '-' }}</td>
-        <td class="c">{{ $item['lot_number'] ?? '-' }}</td>
+        @if($showExpiry)
+        @php
+          $itemExp = trim((string)($item['exp_date'] ?? ''));
+          $isEmptyExp = empty($itemExp) || $itemExp === '-' || str_contains($itemExp, '2099');
+        @endphp
+        <td class="c">{{ $isEmptyExp ? '' : $itemExp }}</td>
+        @endif
+        @if($showLot)
+        @php
+          $itemLot = trim((string)($item['lot_number'] ?? ''));
+          $isEmptyLot = empty($itemLot) || in_array(strtoupper($itemLot), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-']);
+        @endphp
+        <td class="c">{{ $isEmptyLot ? '' : $itemLot }}</td>
+        @endif
         <td class="c"><strong>{{ $qtyDisp }}</strong></td>
         <td class="c">{{ $freeDisp }}</td>
         <td class="r">{{ number_format($item['price'], 2) }}</td>
