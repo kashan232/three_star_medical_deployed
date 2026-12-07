@@ -27,7 +27,7 @@ $logoSrc = file_exists($logoPath)
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Purchase Invoice - {{ $purchase->invoice_no }}</title>
+<title>GRN - {{ $purchase->invoice_no }}</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <style>
@@ -41,7 +41,7 @@ $logoSrc = file_exists($logoPath)
   .btn-back { background: #7f8c8d; } .btn-back:hover { background: #95a5a6; }
   .btn svg { width: 15px; height: 15px; fill: white; }
 
-  .a4-wrapper { width: 794px; min-height: 1123px; margin: 20px auto; background: #fff; padding: 26px 30px; box-shadow: 0 2px 14px rgba(0,0,0,0.25); position: relative; }
+  .a4-wrapper { width: 794px; min-height: 1120px; margin: 20px auto; background: #fff; padding: 26px 30px; box-shadow: 0 2px 14px rgba(0,0,0,0.25); position: relative; }
 
   .header { display: flex; align-items: center; gap: 18px; margin-bottom: 10px; border-bottom: 2px solid #000; padding-bottom: 8px; }
   .logo-box { flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
@@ -120,13 +120,13 @@ $logoSrc = file_exists($logoPath)
       <h1>THREE STARS MEDICAL SUPPLIES</h1>
       <div class="addr">
         <strong>{{ $purchase->branch->name ?? 'Head Office' }} :</strong> {{ $purchase->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore.' }}<br>
-        <strong>Phone :</strong> {{ $purchase->branch->number ?? '0092-42-37353433' }} &nbsp; | &nbsp; <strong>GST Invoice</strong>
+        <strong>Phone :</strong> {{ $purchase->branch->number ?? '0092-42-37353433' }} &nbsp; | &nbsp; <strong>GRN Invoice</strong>
       </div>
     </div>
   </div>
 
   <!-- TITLE -->
-  <div class="doc-title">Purchase Invoice (Goods Receipt Note)</div>
+  <div class="doc-title">GRN (Goods Receipt Note)</div>
 
   <!-- VENDOR + BARCODE -->
   <div class="party-meta">
@@ -363,7 +363,7 @@ async function downloadPDF() {
   const imgH = canvas.height * pdfW / canvas.width;
   const pageH = pdf.internal.pageSize.getHeight();
   let y = 0;
-  while (y < imgH) {
+  while (y < imgH - 1) {
     if (y > 0) pdf.addPage();
     pdf.addImage(imgData, 'PNG', 0, -y, pdfW, imgH);
     y += pageH;
