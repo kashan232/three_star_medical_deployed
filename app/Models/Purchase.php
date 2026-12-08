@@ -91,18 +91,18 @@ class Purchase extends Model
      */
     public static function generateInvoiceNo(string $prefix = 'PO-', ?int $branchId = null): string
     {
+        $prefixLen = strlen($prefix);
         $query = static::where('invoice_no', 'like', "{$prefix}%")
-            ->orderByDesc('id');
+            ->whereRaw('invoice_no REGEXP ?', ['^' . $prefix . '[0-9]+$']);
 
         // Scope by branch for independent sequences
         if ($branchId) {
             $query->where('branch_id', $branchId);
         }
 
-        $last = $query->value('invoice_no');
+        $maxNum = (int) $query->selectRaw('MAX(CAST(SUBSTRING(invoice_no, ?) AS UNSIGNED)) as max_num', [$prefixLen + 1])
+            ->value('max_num');
 
-        $num = $last ? (int) substr($last, strlen($prefix)) : 0;
-
-        return $prefix . str_pad($num + 1, 4, '0', STR_PAD_LEFT);
+        return $prefix . str_pad($maxNum + 1, 4, '0', STR_PAD_LEFT);
     }
 }

@@ -54,7 +54,9 @@ class PurchaseController extends Controller
         $Purchase = Purchase::with(['vendor', 'warehouse', 'items.product', 'returns', 'payments'])
             ->whereIn('status_purchase', ['post', 'un-post', 'Returned', 'Partial Return'])
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
-            ->latest()
+            ->orderByRaw("CASE WHEN invoice_no REGEXP '^GRN-[0-9]+$' THEN 0 ELSE 1 END ASC")
+            ->orderByRaw("CAST(SUBSTRING(invoice_no, 5) AS UNSIGNED) ASC")
+            ->orderBy('id', 'asc')
             ->get();
 
         $Purchase = $this->enrichPurchaseData($Purchase);
@@ -529,14 +531,10 @@ class PurchaseController extends Controller
             // Determine branchId: use user's own branch or super admin's selected branch
             $branchId = auth()->user()->getBranchId() ?? (int) ($validated['branch_id'] ?? 1);
 
-            // invoice number scoped per branch
-            $invoiceNo = (! empty($validated['invoice_no'])
-                && $validated['invoice_no'] !== '000000'
-                && ! str_starts_with($validated['invoice_no'], 'PINV-')
-                && ! str_starts_with($validated['invoice_no'], 'PO-')
-                && ! str_starts_with($validated['invoice_no'], 'GRN-'))
-                ? $validated['invoice_no']
-                : ($existingDraft && str_starts_with($existingDraft->invoice_no, $prefix) ? $existingDraft->invoice_no : Purchase::generateInvoiceNo($prefix, $branchId));
+            // invoice number scoped per branch (always sequential PO- or GRN-)
+            $invoiceNo = ($existingDraft && str_starts_with($existingDraft->invoice_no, $prefix))
+                ? $existingDraft->invoice_no
+                : Purchase::generateInvoiceNo($prefix, $branchId);
 
             $warehouseId = (int) $validated['warehouse_id'];
 
@@ -1457,7 +1455,7 @@ class PurchaseController extends Controller
                 'branch_id' => $branchId,
                 'warehouse_id' => $warehouseId,
                 'purchase_date' => $validated['purchase_date'] ?? $purchase->purchase_date,
-                'invoice_no' => $validated['invoice_no'] ?? $purchase->invoice_no,
+                'invoice_no' => $purchase->invoice_no,
                 'note' => $validated['note'] ?? $purchase->note,
                 'enable_hs_code' => $request->enable_hs_code ? 1 : 0,
                 'is_gst_invoice' => $request->has('is_gst_invoice') ? 1 : 0,
