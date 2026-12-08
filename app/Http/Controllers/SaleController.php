@@ -1934,22 +1934,16 @@ class SaleController extends Controller
         $maxAttempts = 100;
         $attempt = 0;
 
+        $prefixLen = strlen($prefix);
+        $lastNumber = (int) (Sale::where('invoice_no', 'REGEXP', '^' . preg_quote($prefix, '/') . '[0-9]{1,6}$')
+            ->selectRaw("MAX(CAST(SUBSTRING(invoice_no, " . ($prefixLen + 1) . ") AS UNSIGNED)) as max_num")
+            ->value('max_num') ?? 0);
+
         do {
-            $lastSale = Sale::where('invoice_no', 'LIKE', $prefix.'%')->orderBy('id', 'desc')->first();
+            $nextNumber = $lastNumber + 1 + $attempt;
+            $invoiceNo = $prefix . str_pad($nextNumber, 4, '0', STR_PAD_LEFT);
 
-            if (! $lastSale || ! $lastSale->invoice_no) {
-                $invoiceNo = $prefix.'0001';
-            } else {
-                // Extract numeric part
-                $lastNumber = (int) str_replace($prefix, '', $lastSale->invoice_no);
-                // Increment + format
-                $invoiceNo = $prefix.str_pad($lastNumber + 1, 4, '0', STR_PAD_LEFT);
-            }
-
-            // Check if this invoice number already exists
-            $exists = Sale::where('invoice_no', $invoiceNo)->exists();
-
-            if (! $exists) {
+            if (! Sale::where('invoice_no', $invoiceNo)->exists()) {
                 return $invoiceNo;
             }
 
@@ -1957,6 +1951,6 @@ class SaleController extends Controller
         } while ($attempt < $maxAttempts);
 
         // Fallback: use timestamp-based unique number
-        return $prefix.date('YmdHis');
+        return $prefix . date('YmdHis');
     }
 }
