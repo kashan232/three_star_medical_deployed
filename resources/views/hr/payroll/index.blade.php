@@ -2545,10 +2545,15 @@
                         $('#erp_cf_deductions').text(`Rs. ${parseFloat(p.carried_forward_deduction || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}`);
 
                         // Loan Info
-                        if (data.loan_info && data.loan_info.has_loan) {
-                            $('#erp_loan_installment').text(`Rs. ${parseFloat(data.loan_info.installment || 0).toLocaleString(undefined, {minimumFractionDigits: 2})}`);
+                        const loanAmt = parseFloat((data.loan_info && data.loan_info.amount) || (data.breakdown && data.breakdown.deductions && data.breakdown.deductions.loan_deduction) || 0);
+                        if (loanAmt > 0) {
+                            $('#erp_loan_deduction').text(`Rs. ${loanAmt.toLocaleString(undefined, {minimumFractionDigits: 2})}`);
+                            const loanLabel = (data.loan_info && data.loan_info.installment_label) ? data.loan_info.installment_label : 'Monthly Loan Installment';
+                            const loanIdText = (data.loan_info && data.loan_info.id) ? ` (Loan #${data.loan_info.id})` : '';
+                            $('#erp_loan_desc').text(`${loanLabel}${loanIdText}`);
                         } else {
-                            $('#erp_loan_installment').text('Rs. 0.00');
+                            $('#erp_loan_deduction').text('Rs. 0.00');
+                            $('#erp_loan_desc').text('No active salary-deduction loan found');
                         }
 
                         // Absent Days List
@@ -2620,8 +2625,9 @@
                     comm = activePayrollData.breakdown.earnings.commission || 0;
                 }
 
+                const loanDeduction = parseFloat((activePayrollData.loan_info && activePayrollData.loan_info.amount) || (activePayrollData.breakdown && activePayrollData.breakdown.deductions && activePayrollData.breakdown.deductions.loan_deduction) || 0);
                 const totalGross = parseFloat(p.basic_salary || 0) + parseFloat(p.allowances || 0) + parseFloat(comm) + bonus;
-                const totalDeductions = parseFloat(p.deductions || 0) + parseFloat(p.attendance_deductions || 0) + parseFloat(p.carried_forward_deduction || 0) + manualDeduction;
+                const totalDeductions = parseFloat(p.deductions || 0) + parseFloat(p.attendance_deductions || 0) + parseFloat(p.carried_forward_deduction || 0) + loanDeduction + manualDeduction;
                 const netPayable = Math.max(0, totalGross - totalDeductions);
 
                 $('#erp_total_gross').text(`Rs. ${totalGross.toLocaleString(undefined, {minimumFractionDigits: 2})}`);
