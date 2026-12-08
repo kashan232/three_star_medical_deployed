@@ -133,7 +133,7 @@ class DeliveryNoteController extends Controller
                     'note'          => $request->note,
                     'is_sample'     => $isSample ? 1 : 0,
                     'delivery_type' => $deliveryType,
-                    'enable_hs_code'=> $request->has('enable_hs_code'),
+                    'enable_hs_code'=> $request->boolean('enable_hs_code') ? 1 : 0,
                     'status'        => 'completed',
                     'subtotal'      => 0, 'net_amount' => 0, 'paid_amount' => 0,
                     'created_by'    => auth()->id() ?? 1,
@@ -327,11 +327,12 @@ class DeliveryNoteController extends Controller
                 }
 
                 $dcNote->update([
-                    'delivery_date' => $request->delivery_date ?? $dcNote->delivery_date, 
-                    'note' => $request->note,
-                    'is_sample' => $isSample ? 1 : 0,
-                    'delivery_type' => $deliveryType,
-                    'subtotal' => $subtotal, 'net_amount' => $subtotal,
+                    'delivery_date'  => $request->delivery_date ?? $dcNote->delivery_date, 
+                    'note'           => $request->note,
+                    'is_sample'      => $isSample ? 1 : 0,
+                    'delivery_type'  => $deliveryType,
+                    'enable_hs_code' => $request->boolean('enable_hs_code') ? 1 : 0,
+                    'subtotal'       => $subtotal, 'net_amount' => $subtotal,
                 ]);
                 if ($sale) $this->syncSaleStatus($sale);
             });
