@@ -40,16 +40,19 @@ class Payroll extends Model
         'payment_date',
         'voucher_id',        // Auto-created payment voucher ID
         'salary_account_id', // Employee individual salary COA account ID
+        'payment_revert_snapshot',
     ];
 
     protected $casts = [
         'auto_generated' => 'boolean',
         'reviewed_at' => 'datetime',
         'payment_date' => 'date',
+        'payment_revert_snapshot' => 'array',
     ];
 
     protected $hidden = [
         'period_identity',
+        'payment_revert_snapshot',
     ];
 
     /**

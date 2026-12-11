@@ -1441,6 +1441,76 @@ class PayrollController extends Controller
                 ->map(fn ($lines) => (float) collect($lines)->sum('amount'));
             $loanDeductionAmount = (float) collect($loanDeductionLines)->sum('amount');
 
+            $previousMonthlyPayrolls = collect();
+            if ($payroll->payroll_type === 'monthly') {
+                $previousMonthlyPayrolls = Payroll::where('employee_id', $payroll->employee_id)
+                    ->where('payroll_type', 'monthly')
+                    ->where('month', '<', $payroll->month)
+                    ->where('status', '!=', 'paid')
+                    ->lockForUpdate()
+                    ->get(['id', 'status', 'net_salary', 'paid_amount', 'payment_date', 'payment_notes']);
+            }
+
+            $loanIds = $existingLoanPayments->pluck('loan_id')
+                ->merge($loanAmountsById->keys())
+                ->filter()
+                ->unique()
+                ->values();
+            $loanSnapshots = Loan::whereIn('id', $loanIds)
+                ->lockForUpdate()
+                ->get(['id', 'status', 'paid_amount', 'installments_paid']);
+            $scheduledDeductionSnapshots = \App\Models\Hr\LoanScheduledDeduction::whereIn('loan_id', $loanIds)
+                ->where('deduction_month', $this->payrollLoanMonth($payroll))
+                ->where('status', 'pending')
+                ->lockForUpdate()
+                ->get(['id', 'status']);
+
+            $payroll->payment_revert_snapshot = [
+                'payroll' => Arr::only($payroll->getAttributes(), [
+                    'status',
+                    'manual_allowances',
+                    'manual_deductions',
+                    'gross_salary',
+                    'net_salary',
+                    'paid_amount',
+                    'payment_method',
+                    'salary_account_id',
+                    'voucher_id',
+                    'payment_date',
+                    'payment_notes',
+                ]),
+                'consolidated_payrolls' => $previousMonthlyPayrolls->map(fn ($previousPayroll) => [
+                    'id' => $previousPayroll->id,
+                    'attributes' => Arr::only($previousPayroll->getAttributes(), [
+                        'status',
+                        'paid_amount',
+                        'payment_date',
+                        'payment_notes',
+                    ]),
+                ])->all(),
+                'loans' => $loanSnapshots->map(fn ($loan) => Arr::only($loan->getAttributes(), [
+                    'id',
+                    'status',
+                    'paid_amount',
+                    'installments_paid',
+                ]))->all(),
+                'scheduled_deductions' => $scheduledDeductionSnapshots->map(fn ($deduction) => [
+                    'id' => $deduction->id,
+                    'status' => $deduction->status,
+                ])->all(),
+                'loan_payments' => $existingLoanPayments->map(fn ($payment) => Arr::only($payment->getAttributes(), [
+                    'id',
+                    'amount',
+                    'payment_date',
+                    'type',
+                    'source',
+                    'payroll_id',
+                    'reference',
+                    'notes',
+                ]))->all(),
+            ];
+            $payroll->save();
+
             $loanNote = $loanDeductionAmount > 0
                 ? '<br>Loan deduction: <b>Rs. '.number_format($loanDeductionAmount, 2).'</b>'
                 : '';
@@ -1576,7 +1646,7 @@ class PayrollController extends Controller
                 }
 
                 if ($loan) {
-                    $loan->status = $loan->paid_amount >= $loan->amount ? 'paid' : 'active';
+                    $loan->status = Loan::statusForBalance((float) $loan->paid_amount, (float) $loan->amount);
                     $loan->save();
                     \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $loan->id)
                         ->where('deduction_month', $this->payrollLoanMonth($payroll))
@@ -1608,7 +1678,7 @@ class PayrollController extends Controller
 
                 $loan->paid_amount = min((float) $loan->amount, (float) $loan->paid_amount + (float) $amount);
                 $loan->installments_paid = (int) $loan->installments_paid + 1;
-                $loan->status = $loan->paid_amount >= $loan->amount ? 'paid' : 'active';
+                $loan->status = Loan::statusForBalance((float) $loan->paid_amount, (float) $loan->amount);
                 $loan->save();
 
                 \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $loan->id)
@@ -1628,17 +1698,13 @@ class PayrollController extends Controller
             }
 
             // ── Clear / Mark as Paid any previous unpaid monthly payrolls consolidated into this payout ──
-            if ($payroll->payroll_type === 'monthly') {
-                Payroll::where('employee_id', $payroll->employee_id)
-                    ->where('payroll_type', 'monthly')
-                    ->where('month', '<', $payroll->month)
-                    ->where('status', '!=', 'paid')
-                    ->update([
-                        'status'        => 'paid',
-                        'paid_amount'   => DB::raw('net_salary'),
-                        'payment_date'  => $paymentDate,
-                        'payment_notes' => "Consolidated & paid via {$payroll->month} Payroll (#{$payroll->id})",
-                    ]);
+            foreach ($previousMonthlyPayrolls as $previousPayroll) {
+                $previousPayroll->update([
+                    'status'        => 'paid',
+                    'paid_amount'   => $previousPayroll->net_salary,
+                    'payment_date'  => $paymentDate,
+                    'payment_notes' => "Consolidated & paid via {$payroll->month} Payroll (#{$payroll->id})",
+                ]);
             }
 
             DB::commit();
@@ -1678,14 +1744,20 @@ class PayrollController extends Controller
             return response()->json(['error' => 'Unauthorized action.'], 403);
         }
 
-        $payroll = $id instanceof Payroll ? $id : Payroll::findOrFail($id);
-
-        if ($payroll->status !== 'paid') {
-            return response()->json(['error' => 'Payroll is not marked as paid.'], 400);
-        }
+        $payrollId = $id instanceof Payroll ? $id->id : $id;
 
         try {
             DB::beginTransaction();
+
+            $payroll = Payroll::whereKey($payrollId)->lockForUpdate()->firstOrFail();
+            if ($payroll->status !== 'paid') {
+                DB::rollBack();
+
+                return response()->json(['error' => 'Payroll is not marked as paid.'], 400);
+            }
+
+            $snapshot = $payroll->payment_revert_snapshot;
+            $hasSnapshot = is_array($snapshot) && isset($snapshot['payroll']);
 
             // 1. Delete and reverse Voucher if created
             if ($payroll->voucher_id) {
@@ -1698,20 +1770,64 @@ class PayrollController extends Controller
 
             // 2. Reverse Loan Payments associated with this payroll
             $loanPayments = \App\Models\Hr\LoanPayment::where('payroll_id', $payroll->id)->get();
-            foreach ($loanPayments as $lp) {
-                $loan = $lp->loan;
-                if ($loan) {
-                    $loan->decrement('paid_amount', $lp->amount);
-                    $loan->decrement('installments_paid');
-                    if ($loan->status === 'paid' && $loan->paid_amount < $loan->amount) {
-                        $loan->update(['status' => 'active']);
+            if ($hasSnapshot) {
+                $originalLoanPayments = collect($snapshot['loan_payments'] ?? [])->keyBy('id');
+                foreach ($loanPayments as $loanPayment) {
+                    $originalPayment = $originalLoanPayments->get($loanPayment->id);
+                    if ($originalPayment) {
+                        $loanPayment->update(Arr::only($originalPayment, [
+                            'amount',
+                            'payment_date',
+                            'type',
+                            'source',
+                            'payroll_id',
+                            'reference',
+                            'notes',
+                        ]));
+                    } else {
+                        $loanPayment->delete();
                     }
                 }
-                \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $lp->loan_id)
-                    ->where('deduction_month', $this->payrollLoanMonth($payroll))
-                    ->where('status', 'deducted')
-                    ->update(['status' => 'pending']);
-                $lp->delete();
+
+                foreach ($snapshot['loans'] ?? [] as $loanSnapshot) {
+                    Loan::whereKey($loanSnapshot['id'])->update(Arr::only($loanSnapshot, [
+                        'status',
+                        'paid_amount',
+                        'installments_paid',
+                    ]));
+                }
+
+                foreach ($snapshot['scheduled_deductions'] ?? [] as $deductionSnapshot) {
+                    \App\Models\Hr\LoanScheduledDeduction::whereKey($deductionSnapshot['id'])
+                        ->update(['status' => $deductionSnapshot['status']]);
+                }
+
+                foreach ($snapshot['consolidated_payrolls'] ?? [] as $previousPayrollSnapshot) {
+                    Payroll::whereKey($previousPayrollSnapshot['id'])
+                        ->update(Arr::only($previousPayrollSnapshot['attributes'], [
+                            'status',
+                            'paid_amount',
+                            'payment_date',
+                            'payment_notes',
+                        ]));
+                }
+            } else {
+                foreach ($loanPayments as $loanPayment) {
+                    $loan = $loanPayment->loan;
+                    if ($loan) {
+                        $loan->decrement('paid_amount', $loanPayment->amount);
+                        $loan->decrement('installments_paid');
+                        $loan->refresh();
+                        if ($loan->status === 'paid' && $loan->paid_amount < $loan->amount) {
+                            $loan->update(['status' => 'approved']);
+                        }
+                    }
+                    \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $loanPayment->loan_id)
+                        ->where('deduction_month', $this->payrollLoanMonth($payroll))
+                        ->where('status', 'deducted')
+                        ->update(['status' => 'pending']);
+                    $loanPayment->delete();
+                }
             }
 
             // 3. Reverse Sales Commission tracking
@@ -1724,16 +1840,22 @@ class PayrollController extends Controller
                 }
             }
 
-            // 4. Reset Payroll status to generated
-            $payroll->update([
-                'status'            => 'generated',
-                'paid_amount'       => 0,
-                'payment_date'      => null,
-                'payment_method'    => null,
-                'voucher_id'        => null,
-                'salary_account_id' => null,
-                'payment_notes'     => null,
-            ]);
+            // 4. Restore the exact pre-payment payroll fields when a snapshot exists.
+            if ($hasSnapshot) {
+                $payroll->update($snapshot['payroll']);
+            } else {
+                $payroll->update([
+                    'status'            => 'generated',
+                    'paid_amount'       => 0,
+                    'payment_date'      => null,
+                    'payment_method'    => null,
+                    'voucher_id'        => null,
+                    'salary_account_id' => null,
+                    'payment_notes'     => null,
+                ]);
+            }
+            $payroll->payment_revert_snapshot = null;
+            $payroll->save();
 
             DB::commit();
 
@@ -1778,7 +1900,7 @@ class PayrollController extends Controller
                         $loan->decrement('paid_amount', $lp->amount);
                         $loan->decrement('installments_paid');
                         if ($loan->status === 'paid' && $loan->paid_amount < $loan->amount) {
-                            $loan->update(['status' => 'active']);
+                            $loan->update(['status' => 'approved']);
                         }
                     }
                     \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $lp->loan_id)

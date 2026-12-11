@@ -10,6 +10,11 @@ class Loan extends Model
 {
     use HasFactory;
 
+    public static function statusForBalance(float $paidAmount, float $amount): string
+    {
+        return $paidAmount >= $amount ? 'paid' : 'approved';
+    }
+
     protected $table = 'hr_loans';
 
     protected $fillable = [

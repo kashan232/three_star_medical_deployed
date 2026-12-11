@@ -4,10 +4,17 @@ namespace Tests\Unit;
 
 use App\Services\AttendanceCalculationService;
 use App\Services\PayrollCalculationService;
+use App\Models\Hr\Loan;
 use PHPUnit\Framework\TestCase;
 
 class PayrollAttendanceCalculationTest extends TestCase
 {
+    public function test_loan_status_uses_database_supported_values_for_outstanding_balances(): void
+    {
+        $this->assertSame('approved', Loan::statusForBalance(5000, 10000));
+        $this->assertSame('paid', Loan::statusForBalance(10000, 10000));
+    }
+
     public function test_payroll_net_payable_counts_loan_installment_once(): void
     {
         $service = new PayrollCalculationService();
