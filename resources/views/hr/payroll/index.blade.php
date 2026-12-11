@@ -2629,10 +2629,6 @@
 
                 const loanDeduction = parseFloat((activePayrollData.loan_info && activePayrollData.loan_info.amount) || (activePayrollData.breakdown && activePayrollData.breakdown.deductions && activePayrollData.breakdown.deductions.loan_deduction) || 0);
                 const totalGross = parseFloat(p.basic_salary || 0) + parseFloat(p.allowances || 0) + parseFloat(comm) + bonus;
-<<<<<<< HEAD
-                const loanDeduction = parseFloat(activePayrollData.breakdown?.deductions?.loan_deduction || p.loan_deduction || 0);
-=======
->>>>>>> 37d205bf8adc78ccf453ec8546a86e44f1698458
                 const totalDeductions = parseFloat(p.deductions || 0) + parseFloat(p.attendance_deductions || 0) + parseFloat(p.carried_forward_deduction || 0) + loanDeduction + manualDeduction;
                 const netPayable = Math.max(0, totalGross - totalDeductions);
 
