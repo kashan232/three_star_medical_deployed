@@ -16,7 +16,7 @@ return new class extends Migration
                     THEN CONCAT(employee_id, '|', payroll_type, '|', month)
                     ELSE NULL
                 END
-            ) STORED
+            ) VIRTUAL
         ");
 
         DB::statement("
