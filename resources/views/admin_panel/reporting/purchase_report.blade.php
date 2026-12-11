@@ -652,7 +652,7 @@
                                         <div style="font-size:9px; color:#64748b;">(${it.it_percent}%)</div>
                                     </td>
                                     <td class="text-right">
-                                        <div>${fmt(total * (it.adv_tax_percent / 100))}</div>
+                                        <div>${fmt((total + parseFloat(it.gst_amount || 0)) * (it.adv_tax_percent / 100))}</div>
                                         <div style="font-size:9px; color:#64748b;">(${it.adv_tax_percent}%)</div>
                                     </td>
                                     <td class="text-right" style="font-weight:600;">${fmt(total)}</td>

@@ -226,11 +226,12 @@ class PayrollController extends Controller
             });
 
             // Get deduction details (non-attendance)
-            $deductionDetails = $payroll->details()->where('type', 'deduction')->get()->map(function ($detail) {
+            $deductionDetails = $payroll->details()->whereIn('type', ['deduction', 'loan_deduction'])->get()->map(function ($detail) {
                 return [
                     'name' => $detail->name,
                     'amount' => $detail->amount,
                     'description' => $detail->description,
+                    'type' => $detail->type,
                 ];
             });
 
@@ -264,18 +265,17 @@ class PayrollController extends Controller
                 $shift = $payroll->employee->shift;
                 $shiftHoursPerDay = 8; // default
                 if ($shift && $shift->start_time && $shift->end_time) {
-                    $start = Carbon::parse($shift->start_time);
-                    $end = Carbon::parse($shift->end_time);
-                    $shiftHoursPerDay = $start->diffInHours($end);
+                    $shiftHoursPerDay = $this->calculateShiftHours($shift->start_time, $shift->end_time);
                 }
                 
                 $assignedHours = $attendanceBreakdown['total_working_days'] * $shiftHoursPerDay;
                 
                 // Sum worked hours from attendance records
-                $workedHours = DB::table('hr_attendances')
-                    ->where('employee_id', $payroll->employee_id)
+                $workedHours = Attendance::where('employee_id', $payroll->employee_id)
                     ->whereBetween('date', [$startDate->format('Y-m-d'), $endDate->format('Y-m-d')])
-                    ->sum('total_hours');
+                    ->with('employee.shift')
+                    ->get()
+                    ->sum(fn ($attendance) => max(0, (float) $attendance->total_hours));
                     
                 $lateEarlyMinutes = ($attendanceBreakdown['late_minutes_total'] ?? 0) + ($attendanceBreakdown['early_minutes_total'] ?? 0);
                 $extraHours = max(0, $workedHours - $assignedHours);
@@ -283,9 +283,7 @@ class PayrollController extends Controller
                 $shift = $payroll->employee->shift;
                 $shiftHoursPerDay = 8;
                 if ($shift && $shift->start_time && $shift->end_time) {
-                    $start = Carbon::parse($shift->start_time);
-                    $end = Carbon::parse($shift->end_time);
-                    $shiftHoursPerDay = $start->diffInHours($end);
+                    $shiftHoursPerDay = $this->calculateShiftHours($shift->start_time, $shift->end_time);
                 }
                 $assignedHours = $shiftHoursPerDay;
                 
@@ -424,43 +422,48 @@ class PayrollController extends Controller
             }
 
             // Loan information & calculation
-            $loanPayment = \App\Models\Hr\LoanPayment::where('payroll_id', $payroll->id)->first();
-            $activeLoan = null;
-            $loanDeductionAmount = 0;
+            $loanPayments = \App\Models\Hr\LoanPayment::where('payroll_id', $payroll->id)->get();
+            $loanDetails = $payroll->details()->where('type', 'loan_deduction')->get();
+            $loanDeductionLines = $this->payrollService->getPayrollLoanDeductionDetails($payroll);
+            $loanDeductionAmount = (float) collect($loanDeductionLines)->sum('amount');
+            $loanPayment = $loanPayments->first();
+            $loanDetail = $loanDetails->first();
+            $loanLine = collect($loanDeductionLines)->first(fn ($line) => (float) $line['amount'] > 0);
+            $loanId = $loanLine['loan_id'] ?? null;
+            $activeLoan = $loanDetail?->loan ?? $loanPayment?->loan ?? ($loanId ? \App\Models\Hr\Loan::find($loanId) : null);
             $installmentNumber = 1;
             $totalInstallments = null;
             $installmentLabel = 'Loan Installment';
 
-            if ($loanPayment && $loanPayment->loan) {
-                $activeLoan = $loanPayment->loan;
-                $loanDeductionAmount = floatval($loanPayment->amount);
-                
-                $paidCount = \App\Models\Hr\LoanPayment::where('loan_id', $activeLoan->id)
-                    ->where('id', '<=', $loanPayment->id)
-                    ->count();
-                $installmentNumber = max(1, $paidCount);
+            if ($activeLoan) {
+                $paidCount = \App\Models\Hr\LoanPayment::where('loan_id', $activeLoan->id)->count();
+                $installmentNumber = max(1, $activeLoan->installments_paid + ($payroll->status === 'paid' ? 0 : ($loanDeductionAmount > 0 ? 1 : 0)));
+                if ($paidCount > 0 && $payroll->status === 'paid') {
+                    $installmentNumber = $paidCount;
+                }
                 $totalInstallments = $activeLoan->total_installments;
                 $installmentLabel = "Installment #{$installmentNumber}" . ($totalInstallments ? " of {$totalInstallments}" : "");
-            } else {
-                $implicitDeduction = max(0, floatval($payroll->gross_salary) - (floatval($payroll->net_salary) + floatval($payroll->deductions) + floatval($payroll->attendance_deductions) + floatval($payroll->manual_deductions) + floatval($payroll->carried_forward_deduction)));
-                
-                $activeLoan = \App\Models\Hr\Loan::where('employee_id', $payroll->employee_id)
-                    ->where('loan_type', 'salary_deduction')
-                    ->whereIn('status', ['approved', 'active', 'paid'])
-                    ->first();
-                    
-                if ($implicitDeduction > 0) {
-                    $loanDeductionAmount = $implicitDeduction;
-                } elseif ($activeLoan) {
-                    $loanDeductionAmount = floatval($activeLoan->monthly_installment);
-                }
-                
-                if ($activeLoan) {
-                    $installmentNumber = max(1, $activeLoan->installments_paid + ($loanDeductionAmount > 0 ? 1 : 0));
-                    $totalInstallments = $activeLoan->total_installments;
-                    $installmentLabel = "Installment #{$installmentNumber}" . ($totalInstallments ? " of {$totalInstallments}" : "");
-                }
             }
+
+            $fixedDeductions = (float) $payroll->deductions;
+            if ($payroll->payroll_type === 'daily') {
+                $fixedDeductions = max(0, $fixedDeductions - $loanDeductionAmount);
+                $payroll->setAttribute('deductions', $fixedDeductions);
+            }
+
+            $netPayable = (float) $payroll->net_salary;
+            if ($payroll->canMarkPaid()) {
+                $netPayable = $this->payrollService->calculateNetPayable(
+                    (float) $payroll->gross_salary,
+                    $fixedDeductions,
+                    (float) $payroll->attendance_deductions,
+                    (float) $payroll->manual_deductions,
+                    (float) $payroll->carried_forward_deduction,
+                    $loanDeductionAmount
+                );
+                $payroll->setAttribute('net_salary', $netPayable);
+            }
+            $totalDeductions = max(0, (float) $payroll->gross_salary - $netPayable);
 
             $loanInfo = null;
             if ($activeLoan || $loanDeductionAmount > 0) {
@@ -502,15 +505,15 @@ class PayrollController extends Controller
                         'total' => $payroll->gross_salary,
                     ],
                     'deductions' => [
-                        'fixed_deductions' => $payroll->deductions,
+                        'fixed_deductions' => $fixedDeductions,
                         'attendance_deductions' => $payroll->attendance_deductions,
                         'carried_forward' => $payroll->carried_forward_deduction,
                         'carried_forward_to_next' => $payroll->carried_forward_to_next,
                         'manual_deductions' => $payroll->manual_deductions,
                         'loan_deduction' => $loanDeductionAmount,
-                        'total' => floatval($payroll->gross_salary) - floatval($payroll->net_salary),
+                        'total' => $totalDeductions,
                     ],
-                    'net_payable' => $payroll->net_salary,
+                    'net_payable' => $netPayable,
                 ],
                 'stats' => [
                     'assigned_hours' => $assignedHours,
@@ -557,6 +560,25 @@ class PayrollController extends Controller
     /**
      * Format payroll period based on payroll type
      */
+    private function calculateShiftHours($shiftStart, $shiftEnd): float
+    {
+        $start = Carbon::parse(Carbon::parse($shiftStart)->format('H:i:s'));
+        $end = Carbon::parse(Carbon::parse($shiftEnd)->format('H:i:s'));
+
+        if ($end->lessThanOrEqualTo($start)) {
+            $end->addDay();
+        }
+
+        return round($start->diffInMinutes($end, true) / 60, 2);
+    }
+
+    private function payrollLoanMonth(Payroll $payroll): string
+    {
+        return $payroll->payroll_type === 'daily'
+            ? Carbon::parse($payroll->month)->format('Y-m')
+            : substr($payroll->month, 0, 7);
+    }
+
     private function formatPayrollPeriod($payroll): array
     {
         if ($payroll->payroll_type === 'daily') {
@@ -749,8 +771,13 @@ class PayrollController extends Controller
                 ], 422);
             }
 
+            $loanSnapshot = $existing && $request->payroll_type === 'monthly'
+                ? $this->payrollService->getStoredPayrollLoanDeductionDetails($existing)
+                : [];
+
             if ($request->payroll_type === 'monthly') {
                 $payrollData = $this->payrollService->calculateMonthlyPayroll($employee, $request->month);
+                $payrollData = $this->payrollService->preservePayrollLoanDeductionSnapshot($payrollData, $loanSnapshot);
                 $payrollData['auto_generated'] = false; // Mark manual generation
             } else { // daily
                 $attendance = Attendance::where('employee_id', $employee->id)
@@ -880,6 +907,16 @@ class PayrollController extends Controller
 
             try {
                 $payrollData = $this->payrollService->calculateMonthlyPayroll($employee, $request->month);
+                $existingPayroll = Payroll::where('employee_id', $employee->id)
+                    ->where('month', $request->month)
+                    ->where('payroll_type', 'monthly')
+                    ->where('status', '!=', 'paid')
+                    ->first();
+                if ($existingPayroll) {
+                    $loanSnapshot = $this->payrollService->getStoredPayrollLoanDeductionDetails($existingPayroll);
+                    $payrollData = $this->payrollService->preservePayrollLoanDeductionSnapshot($payrollData, $loanSnapshot);
+                }
+
                 $previews[] = [
                     'employee_id' => $employee->id,
                     'employee_name' => $employee->full_name,
@@ -960,16 +997,21 @@ class PayrollController extends Controller
                             $skipped++;
                             continue;
                         }
-                        // Delete old breakdown details before recalculating fresh
-                        $existing->details()->where('type', '!=', 'commission')->delete();
                     }
+                    $loanSnapshot = $existing
+                        ? $this->payrollService->getStoredPayrollLoanDeductionDetails($existing)
+                        : [];
 
                     $payrollData = $this->payrollService->calculateMonthlyPayroll($employee, $request->month);
+                    $payrollData = $this->payrollService->preservePayrollLoanDeductionSnapshot($payrollData, $loanSnapshot);
                     
                     // Apply custom amount logic
                     if ($customAmount !== null && $customAmount !== '') {
                         $targetNet = floatval($customAmount);
                         $calculatedNet = $payrollData['net_salary'];
+                        $loanDeduction = (float) collect($payrollData['deduction_details'] ?? [])
+                            ->where('type', 'loan_deduction')
+                            ->sum('amount');
                         $difference = $targetNet - $calculatedNet;
                         
                         if ($difference > 0) {
@@ -977,11 +1019,23 @@ class PayrollController extends Controller
                             $payrollData['gross_salary'] += $difference;
                         } elseif ($difference < 0) {
                             // Ensure we don't deduct more than we can
-                            $possibleDeduction = min(abs($difference), $payrollData['gross_salary'] - $payrollData['deductions'] - $payrollData['attendance_deductions']);
+                            $possibleDeduction = min(abs($difference), max(0,
+                                $payrollData['gross_salary']
+                                - $payrollData['deductions']
+                                - $payrollData['attendance_deductions']
+                                - $loanDeduction
+                            ));
                             $payrollData['manual_deductions'] = $possibleDeduction;
                         }
                         
-                        $payrollData['net_salary'] = max(0, $payrollData['gross_salary'] - $payrollData['deductions'] - $payrollData['attendance_deductions'] - $payrollData['manual_deductions']);
+                        $payrollData['net_salary'] = $this->payrollService->calculateNetPayable(
+                            (float) $payrollData['gross_salary'],
+                            (float) $payrollData['deductions'],
+                            (float) $payrollData['attendance_deductions'],
+                            (float) $payrollData['manual_deductions'],
+                            0,
+                            $loanDeduction
+                        );
                     }
 
                     if ($existing) {
@@ -1265,19 +1319,26 @@ class PayrollController extends Controller
             ]);
 
             // Recalculate net salary
-            $totalDeductions = $payroll->deductions +
-                              $payroll->attendance_deductions +
-                              $payroll->manual_deductions +
-                              $payroll->carried_forward_deduction;
-
-            $grossSalary = $payroll->basic_salary +
-                          $payroll->allowances +
-                          $payroll->manual_allowances +
-                          $payroll->commission;
+            $grossSalary = (float) $payroll->basic_salary +
+                (float) $payroll->allowances +
+                (float) $payroll->manual_allowances +
+                (float) $payroll->commission;
+            $loanDeduction = $this->payrollService->getPayrollLoanDeductionAmount($payroll);
+            $fixedDeductions = (float) $payroll->deductions;
+            if ($payroll->payroll_type === 'daily') {
+                $fixedDeductions = max(0, $fixedDeductions - $loanDeduction);
+            }
 
             $payroll->update([
                 'gross_salary' => $grossSalary,
-                'net_salary' => $grossSalary - $totalDeductions,
+                'net_salary' => $this->payrollService->calculateNetPayable(
+                    $grossSalary,
+                    $fixedDeductions,
+                    (float) $payroll->attendance_deductions,
+                    (float) $payroll->manual_deductions,
+                    (float) $payroll->carried_forward_deduction,
+                    $loanDeduction
+                ),
             ]);
 
             DB::commit();
@@ -1362,45 +1423,45 @@ class PayrollController extends Controller
         try {
             DB::beginTransaction();
 
+            $payroll = Payroll::whereKey($payroll->id)->lockForUpdate()->firstOrFail();
+            if (! $payroll->canMarkPaid()) {
+                DB::rollBack();
+
+                return response()->json(['error' => 'Payroll cannot be marked as paid.'], 403);
+            }
+
             $manualAllowances = $request->manual_allowances ?? 0;
             $manualDeductions = $request->manual_deductions ?? 0;
 
-            // ── Auto Loan Deduction (salary_deduction type only) ──
-            $loanDeductionAmount = 0;
-            $activeLoan = null;
-            $existingLoanPayment = \App\Models\Hr\LoanPayment::where('payroll_id', $payroll->id)->first();
-            $loanAlreadyInDeductions = $payroll->details()->where('type', 'loan_deduction')->exists() || ($existingLoanPayment !== null);
+            $existingLoanPayments = \App\Models\Hr\LoanPayment::where('payroll_id', $payroll->id)->get();
+            $loanDeductionLines = $this->payrollService->getPayrollLoanDeductionDetails($payroll);
+            $loanAmountsById = collect($loanDeductionLines)
+                ->filter(fn ($line) => ! empty($line['loan_id']))
+                ->groupBy('loan_id')
+                ->map(fn ($lines) => (float) collect($lines)->sum('amount'));
+            $loanDeductionAmount = (float) collect($loanDeductionLines)->sum('amount');
 
-            if ($existingLoanPayment) {
-                $activeLoan = $existingLoanPayment->loan;
-                $loanDeductionAmount = floatval($existingLoanPayment->amount);
-            } elseif ($payroll->payroll_type === 'monthly') {
-                $activeLoan = Loan::where('employee_id', $payroll->employee_id)
-                    ->where('loan_type', 'salary_deduction')
-                    ->active()
-                    ->first();
-
-                if ($activeLoan) {
-                    $loanDeductionAmount = min($activeLoan->monthly_installment, $activeLoan->remaining_amount);
-                }
+            $loanNote = $loanDeductionAmount > 0
+                ? '<br>Loan deduction: <b>Rs. '.number_format($loanDeductionAmount, 2).'</b>'
+                : '';
+            $fixedDeductions = (float) $payroll->deductions;
+            if ($payroll->payroll_type === 'daily') {
+                $fixedDeductions = max(0, $fixedDeductions - $loanDeductionAmount);
             }
-
-            // If loan was already deducted during generation, do not double-add it
-            $extraLoanDeduction = $loanAlreadyInDeductions ? 0 : $loanDeductionAmount;
-
-            // Recalculate totals with adjustments
-            $totalDeductions = $payroll->deductions
-                + $payroll->attendance_deductions
-                + $manualDeductions
-                + $payroll->carried_forward_deduction
-                + $extraLoanDeduction;
 
             $grossSalary = $payroll->basic_salary
                 + $payroll->allowances
                 + $manualAllowances
                 + $payroll->commission;
 
-            $netSalary = max(0, $grossSalary - $totalDeductions);
+            $netSalary = $this->payrollService->calculateNetPayable(
+                (float) $grossSalary,
+                $fixedDeductions,
+                (float) $payroll->attendance_deductions,
+                (float) $manualDeductions,
+                (float) $payroll->carried_forward_deduction,
+                $loanDeductionAmount
+            );
 
             // Determine payment method and paying account
             $paymentMethod = $request->payment_method;
@@ -1479,7 +1540,7 @@ class PayrollController extends Controller
             $payroll->update([
                 'status'            => 'paid',
                 'manual_allowances' => $manualAllowances,
-                'manual_deductions' => $manualDeductions + $extraLoanDeduction,
+                'manual_deductions' => $manualDeductions,
                 'gross_salary'      => $grossSalary,
                 'net_salary'        => $netSalary,
                 'paid_amount'       => $netSalary,
@@ -1490,25 +1551,70 @@ class PayrollController extends Controller
                 'payment_notes'     => $request->notes,
             ]);
 
-            // ── Record Loan Payment & Update Loan ──
-            if ($activeLoan && $loanDeductionAmount > 0 && ! \App\Models\Hr\LoanPayment::where('payroll_id', $payroll->id)->where('loan_id', $activeLoan->id)->exists()) {
+            // Post loan balances only when the payroll itself is disbursed.
+            foreach ($existingLoanPayments->groupBy('loan_id') as $loanId => $payments) {
+                $loan = Loan::whereKey($loanId)->lockForUpdate()->first();
+                $targetAmount = $loanAmountsById->get($loanId);
+
+                if ($loan && $targetAmount !== null && $payments->count() === 1
+                    && $payments->first()->source === 'payroll_auto') {
+                    $payment = $payments->first();
+                    $loan->paid_amount = max(
+                        0,
+                        (float) $loan->paid_amount + (float) $targetAmount - (float) $payment->amount
+                    );
+                    $payment->amount = $targetAmount;
+                    $payment->payment_date = $paymentDate;
+                    $payment->save();
+                    $loanAmountsById->forget($loanId);
+                } else {
+                    foreach ($payments as $payment) {
+                        $payment->payment_date = $paymentDate;
+                        $payment->save();
+                    }
+                    $loanAmountsById->forget($loanId);
+                }
+
+                if ($loan) {
+                    $loan->status = $loan->paid_amount >= $loan->amount ? 'paid' : 'active';
+                    $loan->save();
+                    \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $loan->id)
+                        ->where('deduction_month', $this->payrollLoanMonth($payroll))
+                        ->where('status', 'pending')
+                        ->update(['status' => 'deducted']);
+                }
+            }
+
+            foreach ($loanAmountsById as $loanId => $amount) {
+                if ($amount <= 0) {
+                    continue;
+                }
+
+                $loan = Loan::whereKey($loanId)->lockForUpdate()->first();
+                if (! $loan) {
+                    continue;
+                }
+
                 \App\Models\Hr\LoanPayment::create([
-                    'loan_id'      => $activeLoan->id,
-                    'amount'       => $loanDeductionAmount,
+                    'loan_id'      => $loan->id,
+                    'amount'       => $amount,
                     'payment_date' => $paymentDate,
                     'type'         => 'salary_deduction',
                     'source'       => 'payroll_auto',
                     'payroll_id'   => $payroll->id,
+                    'reference'    => 'PAYROLL-'.$payroll->id,
                     'notes'        => "Auto-deducted from {$payroll->month} payroll",
                 ]);
 
-                $activeLoan->increment('paid_amount', $loanDeductionAmount);
-                $activeLoan->increment('installments_paid');
-                $activeLoan->refresh();
+                $loan->paid_amount = min((float) $loan->amount, (float) $loan->paid_amount + (float) $amount);
+                $loan->installments_paid = (int) $loan->installments_paid + 1;
+                $loan->status = $loan->paid_amount >= $loan->amount ? 'paid' : 'active';
+                $loan->save();
 
-                if ($activeLoan->paid_amount >= $activeLoan->amount) {
-                    $activeLoan->update(['status' => 'paid']);
-                }
+                \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $loan->id)
+                    ->where('deduction_month', $this->payrollLoanMonth($payroll))
+                    ->where('status', 'pending')
+                    ->update(['status' => 'deducted']);
             }
 
             // ── Finalize Sales Commission Tracking ──
@@ -1601,6 +1707,10 @@ class PayrollController extends Controller
                         $loan->update(['status' => 'active']);
                     }
                 }
+                \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $lp->loan_id)
+                    ->where('deduction_month', $this->payrollLoanMonth($payroll))
+                    ->where('status', 'deducted')
+                    ->update(['status' => 'pending']);
                 $lp->delete();
             }
 
@@ -1671,6 +1781,10 @@ class PayrollController extends Controller
                             $loan->update(['status' => 'active']);
                         }
                     }
+                    \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $lp->loan_id)
+                        ->where('deduction_month', $this->payrollLoanMonth($payroll))
+                        ->where('status', 'deducted')
+                        ->update(['status' => 'pending']);
                     $lp->delete();
                 }
 

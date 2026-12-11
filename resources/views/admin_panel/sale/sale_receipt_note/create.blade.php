@@ -1886,7 +1886,7 @@
             const advTaxType = $row.find('.adv-tax-type').val() || 'percent';
 
             const incTaxAmt = subTotal * (incTaxPct / 100); // WHT: DEDUCTED
-            const advTaxAmt = (advTaxType === 'percent') ? (subTotal * (advTaxVal / 100)) : advTaxVal; // Adv: ADDED
+            const advTaxAmt = (advTaxType === 'percent') ? ((subTotal + gstAmt) * (advTaxVal / 100)) : advTaxVal; // Adv: ADDED
             // Line net: sub + GST - WHT + Adv
             const netTotal  = subTotal + gstAmt - incTaxAmt + advTaxAmt;
 
@@ -1931,7 +1931,7 @@
 
                 let rowAdvTaxVal  = num($r.find('.adv-tax').val());
                 let rowAdvTaxType = $r.find('.adv-tax-type').val() || 'percent';
-                let rowAdvTax     = (rowAdvTaxType === 'percent') ? (rowSub * (rowAdvTaxVal / 100)) : rowAdvTaxVal;
+                let rowAdvTax     = (rowAdvTaxType === 'percent') ? ((rowSub + rowGst) * (rowAdvTaxVal / 100)) : rowAdvTaxVal;
 
                 let sub       = num($r.find('.row-sub-total').val());
 
@@ -1977,7 +1977,7 @@
 
             // Pakistan Standard:
             // Invoice Total = (summarySub + freight + expense + fixed gst add-on) + GST
-            // Net Payable = Invoice Total - WHT - Adv
+            // Net Payable = Invoice Total - WHT + Adv
             const gstBase     = summarySub + sumFreight + sumExpense + sumApplyGst;
             const invoiceTotal = gstBase + totalGstAmt;
             let finalNet       = invoiceTotal - totalIncTax + totalAdvTax;

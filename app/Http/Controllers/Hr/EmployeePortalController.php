@@ -128,7 +128,7 @@ class EmployeePortalController extends Controller
         $details = PayrollDetail::where('payroll_id', $payroll->id)->get();
 
         $allowances  = $details->where('type', 'allowance')->values();
-        $deductions  = $details->where('type', 'deduction')->values();
+        $deductions  = $details->whereIn('type', ['deduction', 'loan_deduction'])->values();
         $commissions = $details->where('type', 'commission')->values();
 
         return response()->json([

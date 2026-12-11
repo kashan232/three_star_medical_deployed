@@ -903,7 +903,7 @@
                 const incTaxPct = num($row.find('.inc-tax').val());
                 const advTaxPct = num($row.find('.adv-tax').val());
                 const incTaxAmt = subTotal * (incTaxPct / 100); // WHT: DEDUCTED
-                const advTaxAmt = subTotal * (advTaxPct / 100); // Adv: ADDED
+                const advTaxAmt = (subTotal + gstAmt) * (advTaxPct / 100); // Adv: ADDED
                 const netTotal = subTotal + gstAmt - incTaxAmt + advTaxAmt;
 
                                 $row.find('.gst-amount-row').val(gstAmt.toFixed(2));
@@ -942,7 +942,7 @@
                     // WHT and Adv are now percentages — compute amounts from row subtotal
                     const rSub = num($r.find('.row-sub-total').val());
                     totalIncTax += rSub * (num($r.find('.inc-tax').val()) / 100);
-                    totalAdvTax += rSub * (num($r.find('.adv-tax').val()) / 100);
+                    totalAdvTax += (rSub + num($r.find('.gst-amount-row').val())) * (num($r.find('.adv-tax').val()) / 100);
                     totalPieces += total_pieces;
                     boxCount += boxes;
                     pieceCount += loose;

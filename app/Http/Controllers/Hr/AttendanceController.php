@@ -9,6 +9,7 @@ use App\Models\Hr\Designation;
 use App\Models\Hr\Employee;
 use App\Models\Hr\Holiday;
 use App\Models\Hr\Leave;
+use App\Services\AttendanceCalculationService;
 use App\Services\PayrollCalculationService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -16,6 +17,13 @@ use Illuminate\Support\Arr;
 
 class AttendanceController extends Controller
 {
+    protected AttendanceCalculationService $attendanceCalculation;
+
+    public function __construct(AttendanceCalculationService $attendanceCalculation)
+    {
+        $this->attendanceCalculation = $attendanceCalculation;
+    }
+
     public function index(Request $request)
     {
         if (! auth()->user()->can('hr.attendance.view')) {
@@ -192,6 +200,9 @@ class AttendanceController extends Controller
                     // We need to handle potential nulls if they select "empty" time
                     $clockIn = $data['clock_in'] ?? null;
                     $clockOut = $data['clock_out'] ?? null;
+                    $shiftStart = $employee->getStartTime();
+                    $shiftEnd = $employee->getEndTime();
+                    $graceMinutes = $employee->getGraceMinutes();
 
                     $updateData['clock_in'] = $clockIn;
                     $updateData['clock_out'] = $clockOut;
@@ -206,7 +217,12 @@ class AttendanceController extends Controller
                     }
 
                     if ($clockOut) {
-                        $updateData['check_out_time'] = Carbon::parse($dateParsed->format('Y-m-d').' '.$clockOut)->toDateTimeString();
+                        $checkOutAt = Carbon::parse($dateParsed->format('Y-m-d').' '.$clockOut);
+                        if ($clockIn && Carbon::parse($clockOut)->lessThan(Carbon::parse($clockIn))
+                            && $this->attendanceCalculation->isOvernightShift($shiftStart, $shiftEnd)) {
+                            $checkOutAt->addDay();
+                        }
+                        $updateData['check_out_time'] = $checkOutAt->toDateTimeString();
                         $updateData['check_out_location'] = 'Manual (HR)';
                     } else {
                         $updateData['check_out_time'] = null;
@@ -219,14 +235,13 @@ class AttendanceController extends Controller
                     $earlyLeaveMinutes = 0;
                     $totalHours = 0;
 
-                    $shiftStart = $employee->getStartTime();
-                    $shiftEnd = $employee->getEndTime();
-                    $graceMinutes = $employee->getGraceMinutes();
-
                     // Create full Carbon instances for comparison
                     // Note: We use the attendance date provided in request
                     $shiftStartDt = Carbon::parse($dateParsed->format('Y-m-d').' '.Carbon::parse($shiftStart)->format('H:i:s'));
                     $shiftEndDt = Carbon::parse($dateParsed->format('Y-m-d').' '.Carbon::parse($shiftEnd)->format('H:i:s'));
+                    if ($shiftEndDt->lessThanOrEqualTo($shiftStartDt)) {
+                        $shiftEndDt->addDay();
+                    }
 
                     // 1. Calculate Late & Early In
                     $isEarlyIn = false;
@@ -234,17 +249,21 @@ class AttendanceController extends Controller
 
                     if ($clockIn && ! empty($clockIn)) {
                         $checkInDt = Carbon::parse($dateParsed->format('Y-m-d').' '.$clockIn);
-                        $graceTime = $shiftStartDt->copy()->addMinutes($graceMinutes);
+                        $lateMinutes = $this->attendanceCalculation->calculateLateMinutes(
+                            $checkInDt,
+                            $shiftStartDt,
+                            $graceMinutes,
+                            $shiftEnd
+                        );
 
                         $newStatus = 'present'; // Default to present if checked in
 
-                        if ($checkInDt->gt($graceTime)) {
+                        if ($lateMinutes > 0) {
                             $isLate = true;
-                            $lateMinutes = $checkInDt->diffInMinutes($shiftStartDt);
                             $newStatus = 'late';
                         } elseif ($checkInDt->lt($shiftStartDt)) {
                             $isEarlyIn = true;
-                            $earlyInMinutes = $checkInDt->diffInMinutes($shiftStartDt);
+                            $earlyInMinutes = (int) $checkInDt->diffInMinutes($shiftStartDt, true);
                         }
 
                         // Only update status if the user didn't explicitly set it to something else (like 'leave' via input)
@@ -258,20 +277,19 @@ class AttendanceController extends Controller
                     // 2. Calculate Early Leave
                     if ($clockOut && ! empty($clockOut)) {
                         $checkOutDt = Carbon::parse($dateParsed->format('Y-m-d').' '.$clockOut);
+                        if ($clockIn && $clockOut < $clockIn && $shiftEnd < $shiftStart) {
+                            $checkOutDt->addDay();
+                        }
 
                         if ($checkOutDt->lt($shiftEndDt)) {
                             $isEarlyLeave = true;
-                            $earlyLeaveMinutes = $shiftEndDt->diffInMinutes($checkOutDt);
+                            $earlyLeaveMinutes = $this->attendanceCalculation->calculateEarlyDepartureMinutes($checkOutDt, $shiftEndDt);
                         }
                     }
 
                     // 3. Calculate Total Hours
                     if (! empty($clockIn) && ! empty($clockOut)) {
-                        $in = Carbon::parse($clockIn);
-                        $out = Carbon::parse($clockOut);
-                        if ($out->gt($in)) {
-                            $totalHours = round($out->diffInMinutes($in) / 60, 2);
-                        }
+                        $totalHours = $this->attendanceCalculation->calculateWorkingHours($clockIn, $clockOut, $shiftStart, $shiftEnd);
                     }
 
                     // Handle 'Absent' Override - But Check for Leave First
@@ -525,12 +543,15 @@ class AttendanceController extends Controller
                 $shiftStart = $employee->getStartTime();
                 $graceMinutes = $employee->getGraceMinutes();
                 // Parse specifically for ATTENDANCE DATE
-                $shiftStartTime = Carbon::parse($attendanceDate->format('Y-m-d').' '.Carbon::parse($shiftStart)->format('H:i:s'));
-                $graceEndTime = $shiftStartTime->copy()->addMinutes($graceMinutes);
+                $lateMinutes = $this->attendanceCalculation->calculateLateMinutes(
+                    $now,
+                    $shiftStart,
+                    $graceMinutes,
+                    $employee->getEndTime()
+                );
 
-                if ($now->gt($graceEndTime)) {
+                if ($lateMinutes > 0) {
                     $isLate = true;
-                    $lateMinutes = $now->diffInMinutes($shiftStartTime);
                     $attendance->is_late = true;
                     $attendance->late_minutes = $lateMinutes;
                     $attendance->status = 'late';
@@ -555,7 +576,12 @@ class AttendanceController extends Controller
                 // Calculate total hours
                 $checkIn = Carbon::parse($attendance->check_in_time);
                 $checkOut = Carbon::parse($attendance->check_out_time);
-                $attendance->total_hours = round($checkOut->diffInMinutes($checkIn) / 60, 2);
+                $attendance->total_hours = $this->attendanceCalculation->calculateWorkingHours(
+                    $checkIn,
+                    $checkOut,
+                    $employee->getStartTime(),
+                    $employee->getEndTime()
+                );
 
                 // Check if early leave
                 $shiftEnd = $employee->getEndTime();
@@ -570,7 +596,7 @@ class AttendanceController extends Controller
 
                 if ($now->lt($shiftEndTime)) {
                     $isEarlyLeave = true;
-                    $earlyLeaveMinutes = $now->diffInMinutes($shiftEndTime);
+                    $earlyLeaveMinutes = $this->attendanceCalculation->calculateEarlyDepartureMinutes($now, $shiftEndTime);
                     $attendance->is_early_leave = true;
                     $attendance->early_leave_minutes = $earlyLeaveMinutes;
                 }
@@ -777,12 +803,16 @@ class AttendanceController extends Controller
                 // Check if late
                 $shiftStart = $employee->getStartTime();
                 $graceMinutes = $employee->getGraceMinutes();
-                $shiftStartTime = Carbon::parse($today->format('Y-m-d').' '.Carbon::parse($shiftStart)->format('H:i:s'));
-                $graceEndTime = $shiftStartTime->copy()->addMinutes($graceMinutes);
+                $lateMinutes = $this->attendanceCalculation->calculateLateMinutes(
+                    $now,
+                    $shiftStart,
+                    $graceMinutes,
+                    $employee->getEndTime()
+                );
 
-                if ($now->gt($graceEndTime)) {
+                if ($lateMinutes > 0) {
                     $attendance->is_late = true;
-                    $attendance->late_minutes = $now->diffInMinutes($shiftStartTime);
+                    $attendance->late_minutes = $lateMinutes;
                     $attendance->status = 'late';
                 }
             } else {
@@ -807,15 +837,23 @@ class AttendanceController extends Controller
                 // Calculate total hours
                 $checkIn = Carbon::parse($attendance->check_in_time);
                 $checkOut = Carbon::parse($attendance->check_out_time);
-                $attendance->total_hours = round($checkOut->diffInMinutes($checkIn) / 60, 2);
+                $attendance->total_hours = $this->attendanceCalculation->calculateWorkingHours(
+                    $checkIn,
+                    $checkOut,
+                    $employee->getStartTime(),
+                    $employee->getEndTime()
+                );
 
                 // Check if early leave
                 $shiftEnd = $employee->getEndTime();
-                $shiftEndTime = Carbon::parse($today->format('Y-m-d').' '.Carbon::parse($shiftEnd)->format('H:i:s'));
-
-                if ($now->lt($shiftEndTime)) {
+                $earlyLeaveMinutes = $this->attendanceCalculation->calculateEarlyDepartureMinutes(
+                    $now,
+                    $shiftEnd,
+                    $employee->getStartTime()
+                );
+                if ($earlyLeaveMinutes > 0) {
                     $attendance->is_early_leave = true;
-                    $attendance->early_leave_minutes = $now->diffInMinutes($shiftEndTime);
+                    $attendance->early_leave_minutes = $earlyLeaveMinutes;
                 }
             }
 
@@ -1209,7 +1247,12 @@ class AttendanceController extends Controller
                     }
 
                     if ($clockOut) {
-                        $updateData['check_out_time'] = Carbon::parse($dateStr . ' ' . $clockOut)->toDateTimeString();
+                        $checkOutAt = Carbon::parse($dateStr . ' ' . $clockOut);
+                        if ($clockIn && Carbon::parse($clockOut)->lessThan(Carbon::parse($clockIn))
+                            && $this->attendanceCalculation->isOvernightShift($employee->getStartTime(), $employee->getEndTime())) {
+                            $checkOutAt->addDay();
+                        }
+                        $updateData['check_out_time'] = $checkOutAt->toDateTimeString();
                         $updateData['check_out_location'] = 'Range Mark (HR)';
                     } else {
                         $updateData['check_out_time'] = null;
@@ -1226,11 +1269,15 @@ class AttendanceController extends Controller
                         $graceMinutes = $employee->getGraceMinutes();
                         $shiftStartDt = Carbon::parse($dateStr . ' ' . Carbon::parse($shiftStart)->format('H:i:s'));
                         $checkInDt    = Carbon::parse($dateStr . ' ' . $clockIn);
-                        $graceTime    = $shiftStartDt->copy()->addMinutes($graceMinutes);
+                        $lateMinutes = $this->attendanceCalculation->calculateLateMinutes(
+                            $checkInDt,
+                            $shiftStartDt,
+                            $graceMinutes,
+                            $employee->getEndTime()
+                        );
 
-                        if ($checkInDt->gt($graceTime)) {
+                        if ($lateMinutes > 0) {
                             $isLate = true;
-                            $lateMinutes = $checkInDt->diffInMinutes($shiftStartDt);
                             $updateData['status'] = 'late';
                         }
                     }
@@ -1238,20 +1285,29 @@ class AttendanceController extends Controller
                     if ($clockOut && $status !== 'absent') {
                         $shiftEnd   = $employee->getEndTime();
                         $shiftEndDt = Carbon::parse($dateStr . ' ' . Carbon::parse($shiftEnd)->format('H:i:s'));
+                        $shiftStartDt = Carbon::parse($dateStr . ' ' . Carbon::parse($employee->getStartTime())->format('H:i:s'));
+                        if ($shiftEndDt->lessThanOrEqualTo($shiftStartDt)) {
+                            $shiftEndDt->addDay();
+                        }
                         $checkOutDt = Carbon::parse($dateStr . ' ' . $clockOut);
+                        if ($clockIn && Carbon::parse($clockOut)->lessThan(Carbon::parse($clockIn))
+                            && $this->attendanceCalculation->isOvernightShift($employee->getStartTime(), $shiftEnd)) {
+                            $checkOutDt->addDay();
+                        }
 
                         if ($checkOutDt->lt($shiftEndDt)) {
                             $isEarlyLeave = true;
-                            $earlyLeaveMinutes = $shiftEndDt->diffInMinutes($checkOutDt);
+                            $earlyLeaveMinutes = $this->attendanceCalculation->calculateEarlyDepartureMinutes($checkOutDt, $shiftEndDt);
                         }
                     }
 
                     if ($clockIn && $clockOut && $status !== 'absent') {
-                        $in  = Carbon::parse($clockIn);
-                        $out = Carbon::parse($clockOut);
-                        if ($out->gt($in)) {
-                            $totalHours = round($out->diffInMinutes($in) / 60, 2);
-                        }
+                        $totalHours = $this->attendanceCalculation->calculateWorkingHours(
+                            $clockIn,
+                            $clockOut,
+                            $employee->getStartTime(),
+                            $employee->getEndTime()
+                        );
                     }
 
                     if ($status === 'absent') {
@@ -1328,6 +1384,7 @@ class AttendanceController extends Controller
 
         $attendances = Attendance::where('employee_id', $employee->id)
             ->whereBetween('date', [$startDate->format('Y-m-d'), $endDate->format('Y-m-d')])
+            ->with('employee.shift')
             ->get()
             ->keyBy('date');
 

@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Sale;
+use App\Services\AdvanceTaxCalculator;
 use Illuminate\Support\Carbon;
 use Tests\TestCase;
 
@@ -34,6 +35,19 @@ class SaleInvoiceHeadingTest extends TestCase
         $this->assertStringContainsString('<div class="doc-title">Sales Tax Invoice</div>', $html);
     }
 
+    public function test_invoice_displays_advance_tax_calculated_on_subtotal_plus_gst(): void
+    {
+        $advanceTax = AdvanceTaxCalculator::amount(10000, 1800, 0.5);
+        $html = $this->renderInvoice([
+            'total_bill_amount' => 10000,
+            'total_gst' => 1800,
+            'total_adv_tax' => $advanceTax,
+            'total_net' => 11859,
+        ]);
+
+        $this->assertStringContainsString('59.00', $html);
+    }
+
     private function renderInvoice(array $taxes = []): string
     {
         $sale = new Sale();
@@ -42,8 +56,8 @@ class SaleInvoiceHeadingTest extends TestCase
         $sale->created_at = Carbon::now();
         $sale->sale_date = null;
         $sale->sale_status = 'post';
-        $sale->total_bill_amount = 100;
-        $sale->total_net = 100;
+        $sale->total_bill_amount = $taxes['total_bill_amount'] ?? 100;
+        $sale->total_net = $taxes['total_net'] ?? 100;
         $sale->total_amount_Words = 'ONE HUNDRED RUPEES ONLY';
         $sale->is_gst_invoice = $taxes['is_gst_invoice'] ?? false;
         $sale->enable_hs_code = $taxes['enable_hs_code'] ?? false;

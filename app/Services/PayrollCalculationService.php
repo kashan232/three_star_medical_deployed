@@ -15,6 +15,149 @@ use Carbon\Carbon;
 
 class PayrollCalculationService
 {
+    public function calculateNetPayable(
+        float $grossSalary,
+        float $fixedDeductions = 0,
+        float $attendanceDeductions = 0,
+        float $manualDeductions = 0,
+        float $carriedForwardDeduction = 0,
+        float $loanDeduction = 0
+    ): float {
+        return round(max(0, $grossSalary - $fixedDeductions - $attendanceDeductions
+            - $manualDeductions - $carriedForwardDeduction - $loanDeduction), 2);
+    }
+
+    public function getPayrollLoanDeductionAmount(Payroll $payroll): float
+    {
+        return (float) collect($this->getPayrollLoanDeductionDetails($payroll))->sum('amount');
+    }
+
+    public function getStoredPayrollLoanDeductionDetails(Payroll $payroll): array
+    {
+        $details = $payroll->details()
+            ->where(function ($query) {
+                $query->where('type', 'loan_deduction')
+                    ->orWhere(function ($query) {
+                        $query->where('type', 'deduction')
+                            ->where('name', 'like', 'Loan Installment%');
+                    });
+            })
+            ->get();
+
+        if ($details->isNotEmpty()) {
+            $loanDetails = [];
+            foreach ($details as $detail) {
+                $loanId = $detail->loan_id;
+                if (! $loanId && preg_match('/Loan\s*#(\d+)/i', $detail->name, $matches)) {
+                    $loanId = (int) $matches[1];
+                }
+
+                $key = $loanId ? (string) $loanId : 'detail-'.$detail->id;
+                if (! isset($loanDetails[$key])) {
+                    $loanDetails[$key] = [
+                        'loan_id' => $loanId ? (int) $loanId : null,
+                        'name' => $detail->name,
+                        'amount' => 0,
+                        'type' => 'loan_deduction',
+                        'description' => $detail->description,
+                    ];
+                }
+
+                $loanDetails[$key]['amount'] += (float) $detail->amount;
+            }
+
+            return array_values($loanDetails);
+        }
+
+        $payments = LoanPayment::where('payroll_id', $payroll->id)->get();
+        if ($payments->isNotEmpty()) {
+            return $payments->groupBy('loan_id')->map(function ($loanPayments, $loanId) {
+                return [
+                    'loan_id' => (int) $loanId,
+                    'name' => "Loan Installment (Loan #{$loanId})",
+                    'amount' => (float) $loanPayments->sum('amount'),
+                    'type' => 'loan_deduction',
+                    'description' => 'Loan installment recorded for this payroll.',
+                ];
+            })->values()->all();
+        }
+
+        return [];
+    }
+
+    public function getPayrollLoanDeductionDetails(Payroll $payroll): array
+    {
+        $storedDetails = $this->getStoredPayrollLoanDeductionDetails($payroll);
+        if ($storedDetails !== []) {
+            return $storedDetails;
+        }
+
+        if ($payroll->payroll_type !== 'monthly') {
+            return [];
+        }
+
+        $employee = $payroll->employee;
+        if (! $employee) {
+            return [];
+        }
+
+        $month = substr($payroll->month, 0, 7);
+        return collect($this->calculateLoanDeductions($employee, $month)['details'])
+            ->where('amount', '>', 0)
+            ->values()
+            ->all();
+    }
+
+    public function preservePayrollLoanDeductionSnapshot(array $payrollData, array $loanSnapshot): array
+    {
+        if ($loanSnapshot === []) {
+            return $payrollData;
+        }
+
+        $nonLoanDetails = [];
+        $loanDetails = [];
+        foreach ($payrollData['deduction_details'] ?? [] as $detail) {
+            $isLoanDetail = ($detail['type'] ?? null) === 'loan_deduction'
+                || preg_match('/^Loan Installment/i', $detail['name'] ?? '');
+
+            if ($isLoanDetail) {
+                $loanDetails[$this->payrollLoanDeductionKey($detail)] = $detail;
+            } else {
+                $nonLoanDetails[] = $detail;
+            }
+        }
+
+        foreach ($loanSnapshot as $detail) {
+            $detail['type'] = 'loan_deduction';
+            $loanDetails[$this->payrollLoanDeductionKey($detail)] = $detail;
+        }
+
+        $payrollData['deduction_details'] = array_merge($nonLoanDetails, array_values($loanDetails));
+        $loanDeduction = (float) collect($payrollData['deduction_details'])
+            ->where('type', 'loan_deduction')
+            ->sum('amount');
+        $payrollData['net_salary'] = $this->calculateNetPayable(
+            (float) ($payrollData['gross_salary'] ?? 0),
+            (float) ($payrollData['deductions'] ?? 0),
+            (float) ($payrollData['attendance_deductions'] ?? 0),
+            (float) ($payrollData['manual_deductions'] ?? 0),
+            (float) ($payrollData['carried_forward_deduction'] ?? 0),
+            $loanDeduction
+        );
+
+        return $payrollData;
+    }
+
+    private function payrollLoanDeductionKey(array $detail): string
+    {
+        $loanId = $detail['loan_id'] ?? null;
+        if (! $loanId && preg_match('/Loan\s*#(\d+)/i', $detail['name'] ?? '', $matches)) {
+            $loanId = (int) $matches[1];
+        }
+
+        return $loanId ? 'loan:'.$loanId : 'name:'.strtolower(trim($detail['name'] ?? ''));
+    }
+
     /**
      * Get the effective salary structure for an employee
      * Uses the direct salaryStructure relationship
@@ -814,11 +957,15 @@ class PayrollCalculationService
         // Calculate gross salary (includes base, allowances, arrears, and commission)
         $grossSalary = $baseSalary + $totalAllowancesAndArrears + $commission;
 
-        // Calculate total deductions
-        $totalDeductions = $activeFixedDeductions + $attendanceDeductions + $loanDeductions;
-
         // Calculate net salary (prevent negative)
-        $netSalary = max(0, $grossSalary - $totalDeductions);
+        $netSalary = $this->calculateNetPayable(
+            $grossSalary,
+            $activeFixedDeductions,
+            $attendanceDeductions,
+            0,
+            0,
+            $loanDeductions
+        );
 
         return [
             'payroll_type' => 'monthly',
@@ -855,8 +1002,6 @@ class PayrollCalculationService
 
         $totalLoanDeduction = 0;
         $details = [];
-        $loanPaymentsToCreate = [];
-
         foreach ($loans as $loan) {
             // Check start_month constraint
             if ($loan->start_month && $month < $loan->start_month) {
@@ -896,18 +1041,12 @@ class PayrollCalculationService
                     'loan_id' => $loan->id,
                 ];
 
-                $loanPaymentsToCreate[] = [
-                    'loan_id' => $loan->id,
-                    'amount' => $installment,
-                    'scheduled_id' => $scheduled?->id,
-                ];
             }
         }
 
         return [
             'total' => $totalLoanDeduction,
             'details' => $details,
-            'loan_payments' => $loanPaymentsToCreate,
         ];
     }
 
@@ -929,55 +1068,14 @@ class PayrollCalculationService
 
         // Save deductions
         foreach ($deductionDetails as $detail) {
-            $typeToSave = (isset($detail['type']) && $detail['type'] === 'loan_deduction') ? 'deduction' : ($detail['type'] ?? 'deduction');
             PayrollDetail::create([
                 'payroll_id' => $payroll->id,
-                'type' => $typeToSave,
+                'type' => $detail['type'] ?? 'deduction',
+                'loan_id' => $detail['loan_id'] ?? null,
                 'name' => $detail['name'],
                 'amount' => $detail['amount'],
                 'description' => $detail['description'] ?? null,
             ]);
-
-            // Process Loan Payment creation & balance updates idempotently
-            if (isset($detail['type']) && $detail['type'] === 'loan_deduction' && !empty($detail['loan_id']) && floatval($detail['amount']) > 0) {
-                $loanId = intval($detail['loan_id']);
-                $amount = floatval($detail['amount']);
-
-                // Avoid duplicate loan payment for the same payroll and loan
-                $alreadyPaidForPayroll = LoanPayment::where('payroll_id', $payroll->id)
-                    ->where('loan_id', $loanId)
-                    ->exists();
-
-                if (!$alreadyPaidForPayroll) {
-                    $loan = Loan::find($loanId);
-                    if ($loan) {
-                        LoanPayment::create([
-                            'loan_id' => $loan->id,
-                            'amount' => $amount,
-                            'payment_date' => now(),
-                            'type' => 'salary_deduction',
-                            'source' => 'payroll_auto',
-                            'payroll_id' => $payroll->id,
-                            'reference' => 'PAYROLL-' . $payroll->id,
-                            'notes' => "Automatic deduction for payroll month {$payroll->month}",
-                        ]);
-
-                        $loan->increment('paid_amount', $amount);
-                        $loan->increment('installments_paid');
-                        $loan->refresh();
-
-                        if ($loan->paid_amount >= $loan->amount) {
-                            $loan->update(['status' => 'paid']);
-                        }
-
-                        // Mark any pending scheduled deduction for this month as deducted
-                        \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $loan->id)
-                            ->where('deduction_month', $payroll->month)
-                            ->where('status', 'pending')
-                            ->update(['status' => 'deducted']);
-                    }
-                }
-            }
         }
 
         // Save commissions
@@ -1390,20 +1488,15 @@ class PayrollCalculationService
         $monthlyPayroll->commission = $totalComm;
         $monthlyPayroll->gross_salary = floatval($monthlyPayroll->basic_salary) + floatval($monthlyPayroll->allowances) + floatval($monthlyPayroll->manual_allowances) + floatval($totalComm);
         
-        $totalDeductions = floatval($monthlyPayroll->deductions) + floatval($monthlyPayroll->attendance_deductions) + floatval($monthlyPayroll->manual_deductions) + floatval($monthlyPayroll->carried_forward_deduction);
-        
-        // Check loan deduction
-        $activeLoan = Loan::where('employee_id', $employeeId)->salaryDeduction()->active()->first();
-        $loanPayment = LoanPayment::where('payroll_id', $monthlyPayroll->id)->first();
-        $loanDeduction = 0;
-        if ($loanPayment) {
-            $loanDeduction = floatval($loanPayment->amount);
-        } elseif ($activeLoan && !$activeLoan->isDeductionSkippedForMonth($month)) {
-            $loanDeduction = floatval($activeLoan->monthly_installment);
-        }
-        
-        $totalDeductions += $loanDeduction;
-        $monthlyPayroll->net_salary = max(0, $monthlyPayroll->gross_salary - $totalDeductions);
+        $loanDeduction = $this->getPayrollLoanDeductionAmount($monthlyPayroll);
+        $monthlyPayroll->net_salary = $this->calculateNetPayable(
+            (float) $monthlyPayroll->gross_salary,
+            (float) $monthlyPayroll->deductions,
+            (float) $monthlyPayroll->attendance_deductions,
+            (float) $monthlyPayroll->manual_deductions,
+            (float) $monthlyPayroll->carried_forward_deduction,
+            $loanDeduction
+        );
         $monthlyPayroll->save();
     }
 

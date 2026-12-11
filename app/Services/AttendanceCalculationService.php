@@ -15,21 +15,14 @@ class AttendanceCalculationService
      * @param string $clockOut
      * @return float Hours worked
      */
-    public function calculateWorkingHours($clockIn, $clockOut)
+    public function calculateWorkingHours($clockIn, $clockOut, $shiftStart = null, $shiftEnd = null)
     {
-        if (!$clockIn || !$clockOut) {
+        $minutes = $this->calculateWorkingMinutes($clockIn, $clockOut, $shiftStart, $shiftEnd);
+        if ($minutes <= 0) {
             return 0;
         }
 
-        $start = Carbon::parse($clockIn);
-        $end = Carbon::parse($clockOut);
-
-        // Handle overnight shifts
-        if ($end->lessThan($start)) {
-            $end->addDay();
-        }
-
-        return $start->diffInHours($end, true); // true for float result
+        return $minutes / 60;
     }
 
     /**
@@ -39,7 +32,7 @@ class AttendanceCalculationService
      * @param string $clockOut
      * @return int Minutes worked
      */
-    public function calculateWorkingMinutes($clockIn, $clockOut)
+    public function calculateWorkingMinutes($clockIn, $clockOut, $shiftStart = null, $shiftEnd = null)
     {
         if (!$clockIn || !$clockOut) {
             return 0;
@@ -50,10 +43,15 @@ class AttendanceCalculationService
 
         // Handle overnight shifts
         if ($end->lessThan($start)) {
+            if ($end->toDateString() !== $start->toDateString()
+                || ! $shiftStart || ! $shiftEnd
+                || Carbon::parse($shiftEnd)->format('H:i:s') > Carbon::parse($shiftStart)->format('H:i:s')) {
+                return 0;
+            }
             $end->addDay();
         }
 
-        return $start->diffInMinutes($end);
+        return (int) $start->diffInMinutes($end, true);
     }
 
     /**
@@ -64,21 +62,29 @@ class AttendanceCalculationService
      * @param int $graceMinutes
      * @return int Late minutes (0 if not late)
      */
-    public function calculateLateMinutes($clockIn, $shiftStart, $graceMinutes = 0)
+    public function calculateLateMinutes($clockIn, $shiftStart, $graceMinutes = 0, $shiftEnd = null)
     {
         if (!$clockIn || !$shiftStart) {
             return 0;
         }
 
         $clockInTime = Carbon::parse($clockIn);
-        $shiftStartTime = Carbon::parse($clockInTime->toDateString() . ' ' . $shiftStart);
+        $shiftStartTime = $this->resolveShiftTime($clockInTime, $shiftStart);
+
+        if ($shiftEnd) {
+            $shiftEndTime = $this->resolveShiftTime($clockInTime, $shiftEnd);
+            if ($shiftEndTime->lessThanOrEqualTo($shiftStartTime)
+                && $clockInTime->format('H:i:s') <= $shiftEndTime->format('H:i:s')) {
+                $shiftStartTime->subDay();
+            }
+        }
 
         // Add grace period
         $shiftStartTime->addMinutes($graceMinutes);
 
         // If clocked in after shift start + grace
         if ($clockInTime->greaterThan($shiftStartTime)) {
-            return $clockInTime->diffInMinutes($shiftStartTime);
+            return (int) $shiftStartTime->diffInMinutes($clockInTime, true);
         }
 
         return 0;
@@ -91,26 +97,40 @@ class AttendanceCalculationService
      * @param string $shiftEnd
      * @return int Early departure minutes (0 if not early)
      */
-    public function calculateEarlyDepartureMinutes($clockOut, $shiftEnd)
+    public function calculateEarlyDepartureMinutes($clockOut, $shiftEnd, $shiftStart = null)
     {
         if (!$clockOut || !$shiftEnd) {
             return 0;
         }
 
         $clockOutTime = Carbon::parse($clockOut);
-        $shiftEndTime = Carbon::parse($clockOutTime->toDateString() . ' ' . $shiftEnd);
+        $shiftEndTime = $this->resolveShiftTime($clockOutTime, $shiftEnd);
 
         // Handle overnight shifts
-        if ($shiftEndTime->lessThan(Carbon::parse($clockOutTime->toDateString() . ' ' . $shiftEnd))) {
-            $shiftEndTime->addDay();
+        if ($shiftStart) {
+            $shiftStartTime = $this->resolveShiftTime($clockOutTime, $shiftStart);
+            if ($shiftEndTime->lessThanOrEqualTo($shiftStartTime)
+                && $clockOutTime->format('H:i:s') > $shiftEndTime->format('H:i:s')) {
+                $shiftEndTime->addDay();
+            }
         }
 
         // If clocked out before shift end
         if ($clockOutTime->lessThan($shiftEndTime)) {
-            return $shiftEndTime->diffInMinutes($clockOutTime);
+            return (int) $clockOutTime->diffInMinutes($shiftEndTime, true);
         }
 
         return 0;
+    }
+
+    private function resolveShiftTime(Carbon $reference, $time): Carbon
+    {
+        $parsed = Carbon::parse($time);
+        if (preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', (string) $time)) {
+            return Carbon::parse($reference->toDateString().' '.$parsed->format('H:i:s'));
+        }
+
+        return $parsed;
     }
 
     /**
@@ -203,9 +223,9 @@ class AttendanceCalculationService
      * @param int $breakMinutes Default break time
      * @return int Break minutes
      */
-    public function calculateBreakTime($clockIn, $clockOut, $breakMinutes = 60)
+    public function calculateBreakTime($clockIn, $clockOut, $breakMinutes = 60, $shiftStart = null, $shiftEnd = null)
     {
-        $workingHours = $this->calculateWorkingHours($clockIn, $clockOut);
+        $workingHours = $this->calculateWorkingHours($clockIn, $clockOut, $shiftStart, $shiftEnd);
 
         // If worked more than 6 hours, deduct break time
         if ($workingHours > 6) {
@@ -223,10 +243,10 @@ class AttendanceCalculationService
      * @param int $breakMinutes
      * @return float Net working hours
      */
-    public function calculateNetWorkingHours($clockIn, $clockOut, $breakMinutes = 60)
+    public function calculateNetWorkingHours($clockIn, $clockOut, $breakMinutes = 60, $shiftStart = null, $shiftEnd = null)
     {
-        $totalMinutes = $this->calculateWorkingMinutes($clockIn, $clockOut);
-        $breakTime = $this->calculateBreakTime($clockIn, $clockOut, $breakMinutes);
+        $totalMinutes = $this->calculateWorkingMinutes($clockIn, $clockOut, $shiftStart, $shiftEnd);
+        $breakTime = $this->calculateBreakTime($clockIn, $clockOut, $breakMinutes, $shiftStart, $shiftEnd);
 
         $netMinutes = $totalMinutes - $breakTime;
 

@@ -48,6 +48,10 @@ class Payroll extends Model
         'payment_date' => 'date',
     ];
 
+    protected $hidden = [
+        'period_identity',
+    ];
+
     /**
      * Relationships
      */
@@ -142,10 +146,7 @@ class Payroll extends Model
 
     public function getTotalDeductionsAttribute()
     {
-        return $this->deductions + 
-               $this->attendance_deductions + 
-               $this->manual_deductions + 
-               $this->carried_forward_deduction;
+        return round(max(0, (float) $this->gross_salary - (float) $this->net_salary), 2);
     }
 
     public function getStatusBadgeAttribute()

@@ -2392,6 +2392,8 @@
                         activePayrollData = data;
                         const p = data.payroll;
                         const stats = data.stats || {};
+                        $('#erp_bonus_input').val(parseFloat(p.manual_allowances || 0));
+                        $('#erp_manual_deduction_input').val(parseFloat(p.manual_deductions || 0));
 
                         // Header Info
                         $('#erp_emp_designation').text(p.employee?.designation?.name || 'Employee');
@@ -2621,7 +2623,8 @@
                 }
 
                 const totalGross = parseFloat(p.basic_salary || 0) + parseFloat(p.allowances || 0) + parseFloat(comm) + bonus;
-                const totalDeductions = parseFloat(p.deductions || 0) + parseFloat(p.attendance_deductions || 0) + parseFloat(p.carried_forward_deduction || 0) + manualDeduction;
+                const loanDeduction = parseFloat(activePayrollData.breakdown?.deductions?.loan_deduction || p.loan_deduction || 0);
+                const totalDeductions = parseFloat(p.deductions || 0) + parseFloat(p.attendance_deductions || 0) + parseFloat(p.carried_forward_deduction || 0) + loanDeduction + manualDeduction;
                 const netPayable = Math.max(0, totalGross - totalDeductions);
 
                 $('#erp_total_gross').text(`Rs. ${totalGross.toLocaleString(undefined, {minimumFractionDigits: 2})}`);

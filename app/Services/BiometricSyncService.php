@@ -11,10 +11,12 @@ use Carbon\Carbon;
 class BiometricSyncService
 {
     protected BiometricDeviceService $deviceService;
+    protected AttendanceCalculationService $attendanceCalculation;
 
-    public function __construct(BiometricDeviceService $deviceService)
+    public function __construct(BiometricDeviceService $deviceService, AttendanceCalculationService $attendanceCalculation)
     {
         $this->deviceService = $deviceService;
+        $this->attendanceCalculation = $attendanceCalculation;
     }
 
     /**
@@ -154,7 +156,7 @@ class BiometricSyncService
             // and treat this new punch as a NEW Check-In for the current day.
             if ($openSession) {
                 $checkInTime = Carbon::parse($openSession->check_in_time);
-                if ($checkInTime->diffInHours($timestamp) > 20) {
+                if ($timestamp->greaterThan($checkInTime) && $checkInTime->diffInHours($timestamp, true) > 20) {
                     $openSession = null; // Ignore old session, force new check-in
                 }
             }
@@ -168,7 +170,7 @@ class BiometricSyncService
                      continue;
                 }
 
-                $diff = $checkInTime->diffInMinutes($timestamp);
+                $diff = $checkInTime->diffInMinutes($timestamp, true);
                 
                 if ($diff < $gap) {
                     $duplicates++; // Duplicate IN within gap
@@ -196,7 +198,7 @@ class BiometricSyncService
                          
                          if ($timestamp->lt($shiftEnd)) {
                              $openSession->is_early_leave = true;
-                             $openSession->early_leave_minutes = $timestamp->diffInMinutes($shiftEnd);
+                             $openSession->early_leave_minutes = $this->attendanceCalculation->calculateEarlyDepartureMinutes($timestamp, $shiftEnd);
                          } else {
                              $openSession->is_early_leave = false;
                              $openSession->early_leave_minutes = 0;
@@ -204,7 +206,7 @@ class BiometricSyncService
                      }
                 }
 
-                $this->calculateTotalHours($openSession);
+                $this->calculateTotalHours($openSession, $employee);
                 $openSession->save();
                 $created++; // Updated effectively
                 \Log::info("Biometric: Check-Out for {$employee->full_name} at {$timestamp}.");
@@ -219,7 +221,7 @@ class BiometricSyncService
                 if ($lastClosedSession) {
                      $lastOut = Carbon::parse($lastClosedSession->check_out_time);
                      if ($timestamp->lte($lastOut)) { $duplicates++; continue; }
-                     if ($timestamp->diffInMinutes($lastOut) < $gap) {
+                     if ($timestamp->diffInMinutes($lastOut, true) < $gap) {
                          $duplicates++; // Duplicate OUT
                          continue;
                      }
@@ -243,12 +245,14 @@ class BiometricSyncService
 
                     if ($timeStr) {
                         $shiftStart = Carbon::parse($date.' '.$timeStr);
-                        $lateThreshold = $shiftStart->copy()->addMinutes($shift->grace_minutes ?? 0);
-
-                        if ($timestamp->gt($lateThreshold)) {
-                            $isLate = true;
-                            $lateMinutes = $shiftStart->diffInMinutes($timestamp);
-                        }
+                        $shiftEndStr = $employee->custom_end_time ?: ($shift->end_time ? Carbon::parse($shift->end_time)->format('H:i:s') : null);
+                        $lateMinutes = $this->attendanceCalculation->calculateLateMinutes(
+                            $timestamp,
+                            $shiftStart,
+                            $shift->grace_minutes ?? 0,
+                            $shiftEndStr
+                        );
+                        $isLate = $lateMinutes > 0;
                     }
                 }
 
@@ -319,16 +323,17 @@ class BiometricSyncService
     /**
      * Calculate and set total hours worked
      */
-    protected function calculateTotalHours(Attendance $attendance): void
+    protected function calculateTotalHours(Attendance $attendance, Employee $employee): void
     {
         if ($attendance->check_in_time && $attendance->check_out_time) {
             $checkIn  = Carbon::parse($attendance->check_in_time);
             $checkOut = Carbon::parse($attendance->check_out_time);
-            // Handle overnight shift: if checkout is before checkin, add 1 day
-            if ($checkOut->lt($checkIn)) {
-                $checkOut->addDay();
-            }
-            $attendance->total_hours = round($checkOut->diffInMinutes($checkIn) / 60, 2);
+            $attendance->total_hours = $this->attendanceCalculation->calculateWorkingHours(
+                $checkIn,
+                $checkOut,
+                $employee->getStartTime(),
+                $employee->getEndTime()
+            );
         }
     }
 

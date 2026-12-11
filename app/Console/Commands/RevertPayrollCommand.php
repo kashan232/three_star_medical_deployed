@@ -120,6 +120,13 @@ class RevertPayrollCommand extends Command
                             $loan->update(['status' => 'active']);
                         }
                     }
+                    $deductionMonth = $payroll->payroll_type === 'daily'
+                        ? \Carbon\Carbon::parse($payroll->month)->format('Y-m')
+                        : substr($payroll->month, 0, 7);
+                    \App\Models\Hr\LoanScheduledDeduction::where('loan_id', $lp->loan_id)
+                        ->where('deduction_month', $deductionMonth)
+                        ->where('status', 'deducted')
+                        ->update(['status' => 'pending']);
                     $lp->delete();
                 }
 

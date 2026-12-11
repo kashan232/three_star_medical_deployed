@@ -19,6 +19,7 @@ use App\Models\Vendor;
 use App\Models\VendorLedger;
 use App\Models\Warehouse;
 use App\Models\WarehouseStock;
+use App\Services\AdvanceTaxCalculator;
 use App\Services\StockService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -609,7 +610,7 @@ class PurchaseController extends Controller
 
             $totalGst    = 0;  // GST only (added)
             $totalWht    = 0;  // Income Tax / WHT (deducted)
-            $totalAdv    = 0;  // Advance Tax (deducted)
+            $totalAdv    = 0;  // Advance Tax (added)
             foreach ($pids as $i => $pid) {
                 $pid = (int) ($pid ?? 0);
                 $qtyInput = $qtys[$i] ?? 0;
@@ -734,9 +735,13 @@ class PurchaseController extends Controller
                 $subtotal += $lineTotal;
                 // GST amount comes from the frontend-calculated field (% applied on line subtotal)
                 $rowGst = (float) ($gstAmounts[$i] ?? 0);
-                // WHT and Advance Tax are percentages applied on line subtotal (post-discount)
+                // WHT is based on the post-discount subtotal; Advance Tax includes GST.
                 $rowWht = $lineTotal * ((float)($itPercents[$i]  ?? 0) / 100);
-                $rowAdv = $lineTotal * ((float)($advPercents[$i] ?? 0) / 100);
+                $rowAdv = AdvanceTaxCalculator::amount(
+                    $lineTotal,
+                    $rowGst,
+                    (float)($advPercents[$i] ?? 0)
+                );
                 $totalGst += $rowGst;
                 $totalWht += $rowWht;
                 $totalAdv += $rowAdv;
@@ -754,7 +759,7 @@ class PurchaseController extends Controller
             // Step 1: Net (post-discount) = subtotal - billDisc
             // Step 2: GST Base = net + freight + extraCost  → GST is ADDED
             // Step 3: Invoice Total = gstBase + GST
-            // Step 4: Net Payable = Invoice Total - WHT - Adv
+            // Step 4: Net Payable = Invoice Total - WHT + Advance Tax
             $netPostDisc   = $subtotal - $billDiscAmount;
             $gstBase       = $netPostDisc + $freightCharges + $extraCost;
             // Recalculate GST on gst_base at summary level if no per-line GST; else use sum
@@ -1328,6 +1333,8 @@ class PurchaseController extends Controller
             $freeLooseQtys = $request->free_qty_pieces ?? [];
 
             $totalGst = 0;
+            $totalWht = 0;
+            $totalAdv = 0;
             foreach ($pids as $i => $pid) {
                 $pid = (int) ($pid ?? 0);
                 $qtyInput = $qtys[$i] ?? 0;
@@ -1443,9 +1450,16 @@ class PurchaseController extends Controller
                 $subtotal += $lineTotal;
                 
                 $rowGst = (float) ($gstAmounts[$i] ?? 0);
-                $rowOtherTax = $lineTotal * ((float)($itPercents[$i] ?? 0) + (float)($advPercents[$i] ?? 0)) / 100;
-                
-                $totalGst += ($rowGst + $rowOtherTax);
+                $rowWht = $lineTotal * ((float)($itPercents[$i] ?? 0) / 100);
+                $rowAdv = AdvanceTaxCalculator::amount(
+                    $lineTotal,
+                    $rowGst,
+                    (float)($advPercents[$i] ?? 0)
+                );
+
+                $totalGst += $rowGst;
+                $totalWht += $rowWht;
+                $totalAdv += $rowAdv;
                 $newMap[$pid] = ($newMap[$pid] ?? 0) + $qty;
             }
 
@@ -1469,8 +1483,9 @@ class PurchaseController extends Controller
             $extraCost = (float) ($request->extra_cost ?? 0);
             $freightCharges = (float) ($request->freight_charges ?? 0);
 
-            // Net Amount logic: Subtotal - Discount + Extra Cost + Freight Charges + Total GST
-            $netAmount = ($subtotal - $billDiscAmount) + $extraCost + $freightCharges + $totalGst;
+            // Net Amount = invoice total - withholding tax + advance tax.
+            $invoiceTotal = ($subtotal - $billDiscAmount) + $extraCost + $freightCharges + $totalGst;
+            $netAmount = $invoiceTotal - $totalWht + $totalAdv;
 
             $purchase->update([
                 'subtotal' => $subtotal,
@@ -1479,12 +1494,14 @@ class PurchaseController extends Controller
                 'extra_cost' => $extraCost,
                 'freight_charges' => $freightCharges,
                 'total_gst' => $totalGst,
+                'wht_amount' => $totalWht,
+                'adv_tax_amount' => $totalAdv,
                 'net_amount' => $netAmount,
             ]);
 
             // Recalculate Due based on net - paid
             $paid = $purchase->paid_amount;
-            $purchase->update(['due_amount' => $netAmount - $paid]);
+            $purchase->update(['due_amount' => max(0, $netAmount - $paid)]);
 
             // Product master prices are not updated here anymore.
             $purchase->load('items');

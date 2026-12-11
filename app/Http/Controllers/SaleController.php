@@ -16,6 +16,7 @@ use App\Models\SaleReturn;
 use App\Models\Stock;
 use App\Models\Warehouse;
 use App\Models\WarehouseStock;
+use App\Services\AdvanceTaxCalculator;
 use App\Services\StockService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -1453,8 +1454,8 @@ class SaleController extends Controller
                 $rowGstAmount = $postDiscSub * ($gstRate / 100);
                 // WHT is DEDUCTED (applied on post-disc subtotal, NOT on GST)
                 $incTaxAmt    = $postDiscSub * ($incTaxPct / 100);
-                // Advance Tax is ADDED
-                $advTaxAmt    = ($advTaxType === 'percent') ? ($postDiscSub * ($advTaxVal / 100)) : $advTaxVal;
+                // Advance Tax is ADDED on the post-discount subtotal plus GST.
+                $advTaxAmt    = AdvanceTaxCalculator::amount($postDiscSub, $rowGstAmount, $advTaxVal, $advTaxType);
                 // Line total stored: subtotal + GST - WHT + Adv
                 $lineTotal    = $postDiscSub + $rowGstAmount - $incTaxAmt + $advTaxAmt;
 

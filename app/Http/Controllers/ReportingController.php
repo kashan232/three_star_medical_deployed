@@ -14,6 +14,7 @@ use App\Models\Category;
 use App\Models\SubCategory;
 use App\Models\Brand;
 use App\Http\Traits\BranchScoped;
+use App\Services\AdvanceTaxCalculator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -1656,14 +1657,13 @@ class ReportingController extends Controller
                         'discount_amount' => (float) ($i->discount_amount ?? 0),
                         'hs_code' => $i->hs_code ?? '-',
                         'warehouse_name' => $i->warehouse_name ?? '-',
-                        // Amount calculations for Sales (Base = total / (1 + GST% - WHT% - Adv%))
+                        // Recover the pre-tax subtotal from the tax-inclusive line total.
                         'wht_amount' => (function() use ($i) {
                             $total = (float)$i->total;
                             $gp = (float)$i->gst_percent;
                             $ip = (float)$i->inc_tax;
                             $ap = (float)$i->adv_tax;
-                            $divisor = (1 + ($gp/100) - ($ip/100) - ($ap/100));
-                            $base = $divisor > 0 ? ($total / $divisor) : 0;
+                            $base = AdvanceTaxCalculator::subtotalFromLineTotal($total, $gp, $ip, $ap);
                             return $base * ($ip / 100);
                         })(),
                         'adv_amount' => (function() use ($i) {
@@ -1671,9 +1671,9 @@ class ReportingController extends Controller
                             $gp = (float)$i->gst_percent;
                             $ip = (float)$i->inc_tax;
                             $ap = (float)$i->adv_tax;
-                            $divisor = (1 + ($gp/100) - ($ip/100) - ($ap/100));
-                            $base = $divisor > 0 ? ($total / $divisor) : 0;
-                            return $base * ($ap / 100);
+                            $base = AdvanceTaxCalculator::subtotalFromLineTotal($total, $gp, $ip, $ap);
+                            $gstAmount = $base * ($gp / 100);
+                            return AdvanceTaxCalculator::amount($base, $gstAmount, $ap);
                         })(),
                     ];
                 })->values(),

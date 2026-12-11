@@ -13,6 +13,7 @@ class PayrollDetail extends Model
 
     protected $fillable = [
         'payroll_id',
+        'loan_id',
         'type',
         'name',
         'amount',
@@ -22,5 +23,10 @@ class PayrollDetail extends Model
     public function payroll()
     {
         return $this->belongsTo(Payroll::class);
+    }
+
+    public function loan()
+    {
+        return $this->belongsTo(Loan::class, 'loan_id');
     }
 }

@@ -37,11 +37,11 @@ class Shift extends Model
      */
     public function isLate($checkInTime)
     {
-        $shiftStart = \Carbon\Carbon::parse($this->start_time);
-        $graceEnd = $shiftStart->copy()->addMinutes($this->grace_minutes);
-        $checkIn = \Carbon\Carbon::parse($checkInTime);
-        
-        return $checkIn->gt($graceEnd);
+        $shiftStart = \Carbon\Carbon::parse($this->start_time)->format('H:i:s');
+        $shiftEnd = \Carbon\Carbon::parse($this->end_time)->format('H:i:s');
+
+        return app(\App\Services\AttendanceCalculationService::class)
+            ->calculateLateMinutes($checkInTime, $shiftStart, $this->grace_minutes, $shiftEnd) > 0;
     }
 
     /**
@@ -49,13 +49,11 @@ class Shift extends Model
      */
     public function getLateMinutes($checkInTime)
     {
-        $shiftStart = \Carbon\Carbon::parse($this->start_time);
-        $checkIn = \Carbon\Carbon::parse($checkInTime);
-        
-        if ($checkIn->gt($shiftStart)) {
-            return $checkIn->diffInMinutes($shiftStart);
-        }
-        return 0;
+        $shiftStart = \Carbon\Carbon::parse($this->start_time)->format('H:i:s');
+        $shiftEnd = \Carbon\Carbon::parse($this->end_time)->format('H:i:s');
+
+        return app(\App\Services\AttendanceCalculationService::class)
+            ->calculateLateMinutes($checkInTime, $shiftStart, 0, $shiftEnd);
     }
 
     /**
@@ -63,10 +61,11 @@ class Shift extends Model
      */
     public function isEarlyLeave($checkOutTime)
     {
-        $shiftEnd = \Carbon\Carbon::parse($this->end_time);
-        $checkOut = \Carbon\Carbon::parse($checkOutTime);
-        
-        return $checkOut->lt($shiftEnd);
+        $shiftEnd = \Carbon\Carbon::parse($this->end_time)->format('H:i:s');
+        $shiftStart = \Carbon\Carbon::parse($this->start_time)->format('H:i:s');
+
+        return app(\App\Services\AttendanceCalculationService::class)
+            ->calculateEarlyDepartureMinutes($checkOutTime, $shiftEnd, $shiftStart) > 0;
     }
 
     /**

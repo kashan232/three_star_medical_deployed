@@ -41,4 +41,39 @@ class Attendance extends Model
     {
         return $this->belongsTo(Employee::class);
     }
+
+    public function getTotalHoursAttribute($value): float
+    {
+        $hours = (float) $value;
+        if ($hours >= 0) {
+            return $hours;
+        }
+
+        $clockIn = $this->attributes['check_in_time'] ?? $this->attributes['clock_in'] ?? null;
+        $clockOut = $this->attributes['check_out_time'] ?? $this->attributes['clock_out'] ?? null;
+        if (! $clockIn || ! $clockOut) {
+            return 0.0;
+        }
+
+        $calculator = app(\App\Services\AttendanceCalculationService::class);
+        $hours = $calculator->calculateWorkingHours($clockIn, $clockOut);
+        if ($hours > 0) {
+            return $hours;
+        }
+
+        $employee = $this->relationLoaded('employee')
+            ? $this->getRelation('employee')
+            : $this->employee()->with('shift')->first();
+
+        if (! $employee) {
+            return 0.0;
+        }
+
+        return $calculator->calculateWorkingHours(
+            $clockIn,
+            $clockOut,
+            $employee->getStartTime(),
+            $employee->getEndTime()
+        );
+    }
 }
