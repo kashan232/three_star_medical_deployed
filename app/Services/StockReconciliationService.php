@@ -330,6 +330,12 @@ class StockReconciliationService
             }
 
             // ── 5. Reconcile total net movements with netRealPieces ──
+            DB::table('stock_movements')
+                ->where('product_id', $pId)
+                ->where('ref_type', 'ADJUSTMENT')
+                ->where('note', 'Stock Reconciliation Auto-Adjustment')
+                ->delete();
+
             $realTotalNetPieces = (float) DB::table('warehouse_stocks')
                 ->where('product_id', $pId)
                 ->sum('total_pieces');

@@ -348,11 +348,10 @@ class ReportingController extends Controller
             $branchId     = $request->get('branch_id', 'all');
             $reportType   = $request->get('report_type', 'summary');
 
-            $user = auth()->user();
-            if ($user && !$user->isSuperAdmin()) {
-                $branchId = $user->getBranchId();
+            if (!$this->isSuperAdmin()) {
+                $branchId = $this->getBranchId();
             } else {
-                $branchId = ($branchId && $branchId !== 'all') ? (int)$branchId : null;
+                $branchId = ($branchId && $branchId !== 'all') ? (int)$branchId : $this->getBranchId();
             }
 
             // Normalise "all" to null
@@ -417,62 +416,144 @@ class ReportingController extends Controller
             if ($branchId)    $batchQuery->where('branch_id', $branchId);
             $batchAll = $batchQuery->get()->groupBy('product_id');
 
-            // ── 3. Bulk-fetch stock movements (Initial & Period) ────────────
-            // We fetch everything in one query to avoid N+1 issues.
-            // stock_movements.qty is +ve for IN, -ve for OUT.
-            $hasBranchOnMovements = \Schema::hasColumn('stock_movements', 'branch_id');
-            $hasStartDate = !empty($start) ? 1 : 0;
-            $startDt = $start ? $start . ' 00:00:00' : '1970-01-01 00:00:00';
-            $endDt   = $end   ? $end   . ' 23:59:59' : '2099-12-31 23:59:59';
+            // ── 3. Bulk-fetch transaction-based stock (matches Product Ledger) ──
+            $startDate = $start ?: null;
+            $endDate   = $end ?: null;
+            $startDt   = $startDate ? $startDate . ' 00:00:00' : null;
+            $endDt     = $endDate ? $endDate . ' 23:59:59' : null;
 
-            $movementsQuery = DB::table('stock_movements')
+            // 3a. Opening stock batches
+            $obRows = DB::table('product_batches')
                 ->whereIn('product_id', $productIds)
-                ->select('product_id',
-                    // Initial = sum of all qty before start date (or opening stock if no start date filter)
-                    DB::raw("SUM(CASE 
-                        WHEN ($hasStartDate = 1 AND created_at < '$startDt') THEN (CASE WHEN type = 'out' OR qty < 0 THEN -ABS(qty) ELSE ABS(qty) END)
-                        WHEN ($hasStartDate = 0 AND ref_type IN ('INIT', 'OPENING')) THEN (CASE WHEN type = 'out' OR qty < 0 THEN -ABS(qty) ELSE ABS(qty) END)
-                        ELSE 0 END) as initial"),
-                    
-                    // Period Purchased (qty > 0 and ref_type is purchase related)
-                    DB::raw("SUM(CASE 
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('PURCHASE', 'purchase', 'GRN', 'grn', 'PUR', 'pur', 'PURCHASE_ITEM') THEN (CASE WHEN type = 'out' OR qty < 0 THEN -ABS(qty) ELSE ABS(qty) END)
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('PURCHASE_DELETE') THEN -ABS(qty)
-                        ELSE 0 END) as purchased"),
-                    
-                    // Period Purchase Return (Positive number representing stock returned to vendor)
-                    DB::raw("SUM(CASE 
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('PR', 'pr', 'purchase_return', 'PURCHASE_RETURN', 'DN_PUR_RET') THEN ABS(qty)
-                        ELSE 0 END) as pur_return"),
-                    
-                    // Period Sold (Positive number representing net stock sold / dispatched)
-                    DB::raw("SUM(CASE 
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND (
-                            (ref_type IN ('sale', 'SALE', 'SIN', 'sin', 'out', 'DC', 'dc', 'delivery_note', 'DELIVERY_NOTE', 'donation') AND (type = 'out' OR qty < 0))
-                        ) THEN ABS(qty)
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND (
-                            (ref_type IN ('dc_cancel', 'DC_CANCEL', 'sale_cancel', 'SALE_CANCEL', 'sale_in', 'donation_cancel'))
-                            OR (ref_type IN ('sale', 'SALE', 'SIN', 'sin', 'DC', 'dc', 'delivery_note', 'DELIVERY_NOTE') AND (type = 'in' OR qty > 0))
-                        ) THEN -ABS(qty)
-                        ELSE 0 END) as sold"),
-                    
-                    // Period Sale Return (Positive number representing stock returned by customer)
-                    DB::raw("SUM(CASE 
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('SR', 'sr', 'sale_return', 'SALE_RETURN', 'SRN', 'srn', 'drn', 'DRN') THEN (CASE WHEN type = 'out' OR qty < 0 THEN -ABS(qty) ELSE ABS(qty) END)
-                        ELSE 0 END) as sale_return"),
-                    
-                    // Adjustments (anything else in period)
-                    DB::raw("SUM(CASE 
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('ADJ', 'adj', 'adjustment', 'ADJUSTMENT', 'MANUAL_EDIT_MODAL', 'MANUAL_ADD') THEN (CASE WHEN type = 'out' OR qty < 0 THEN -ABS(qty) ELSE ABS(qty) END)
-                        WHEN created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('batch_discard') THEN -ABS(qty)
-                        WHEN ($hasStartDate = 1 AND created_at BETWEEN '$startDt' AND '$endDt' AND ref_type IN ('INIT', 'OPENING')) THEN (CASE WHEN type = 'out' OR qty < 0 THEN -ABS(qty) ELSE ABS(qty) END)
-                        ELSE 0 END) as adjusted")
-                );
+                ->where(function ($q) {
+                    $q->where('source_type', 'opening_stock')
+                      ->orWhereRaw("batch_number REGEXP '^[0]+$'");
+                })
+                ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->when($warehouseId, fn($q) => $q->where('warehouse_id', $warehouseId))
+                ->when($endDt, fn($q) => $q->where('created_at', '<=', $endDt))
+                ->select(
+                    'product_id',
+                    DB::raw("SUM(COALESCE(NULLIF(qty_received, 0), qty_remaining)) as qty")
+                )
+                ->groupBy('product_id')
+                ->pluck('qty', 'product_id');
 
-            if ($branchId && $hasBranchOnMovements) {
-                $movementsQuery->where('branch_id', $branchId);
-            }
-            $movementsAll = $movementsQuery->groupBy('product_id')->get()->keyBy('product_id');
+            // 3b. Purchases (before start_date and within period)
+            $pbSub = DB::table('product_batches')
+                ->whereNotNull('purchase_item_id')
+                ->select('purchase_item_id', DB::raw('SUM(qty_received) as qty_received'))
+                ->groupBy('purchase_item_id');
+
+            $purExpr = "COALESCE(NULLIF(pb.qty_received, 0), NULLIF(purchase_items.boxes_qty * COALESCE(purchase_items.pieces_per_box, 1), 0), NULLIF(purchase_items.qty * COALESCE(purchase_items.uom_factor, 1), 0), purchase_items.qty, 0)";
+            $purQuery = DB::table('purchase_items')
+                ->join('purchases', 'purchases.id', '=', 'purchase_items.purchase_id')
+                ->leftJoinSub($pbSub, 'pb', 'pb.purchase_item_id', '=', 'purchase_items.id')
+                ->whereIn('purchase_items.product_id', $productIds)
+                ->where('purchases.status_purchase', '!=', 'draft')
+                ->when($branchId, fn($q) => $q->where('purchases.branch_id', $branchId))
+                ->when($warehouseId, fn($q) => $q->where('purchase_items.warehouse_id', $warehouseId));
+
+            $purBeforeMap = $startDate
+                ? (clone $purQuery)->where('purchases.purchase_date', '<', $startDate)
+                    ->select('purchase_items.product_id', DB::raw("SUM($purExpr) as qty"))
+                    ->groupBy('purchase_items.product_id')->pluck('qty', 'product_id')
+                : collect();
+
+            $purPeriodMap = (clone $purQuery)
+                ->when($startDate, fn($q) => $q->where('purchases.purchase_date', '>=', $startDate))
+                ->when($endDate, fn($q) => $q->where('purchases.purchase_date', '<=', $endDate))
+                ->select('purchase_items.product_id', DB::raw("SUM($purExpr) as qty"))
+                ->groupBy('purchase_items.product_id')->pluck('qty', 'product_id');
+
+            // 3c. Direct Sales without active DCs
+            $saleExpr = "COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * GREATEST(1, COALESCE(products.pieces_per_box, 1)))";
+            $saleQuery = DB::table('sale_items')
+                ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+                ->join('products', 'products.id', '=', 'sale_items.product_id')
+                ->whereIn('sale_items.product_id', $productIds)
+                ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
+                ->whereNotExists(function ($q) {
+                    $q->select(DB::raw(1))
+                        ->from('delivery_notes')
+                        ->whereColumn('delivery_notes.sale_id', 'sales.id')
+                        ->where('delivery_notes.status', '!=', 'cancelled');
+                })
+                ->when($branchId, fn($q) => $q->where('sales.branch_id', $branchId))
+                ->when($warehouseId, fn($q) => $q->where('sale_items.warehouse_id', $warehouseId));
+
+            $saleBeforeMap = $startDate
+                ? (clone $saleQuery)->where('sales.sale_date', '<', $startDate)
+                    ->select('sale_items.product_id', DB::raw("SUM($saleExpr) as qty"))
+                    ->groupBy('sale_items.product_id')->pluck('qty', 'product_id')
+                : collect();
+
+            $salePeriodMap = (clone $saleQuery)
+                ->when($startDate, fn($q) => $q->where('sales.sale_date', '>=', $startDate))
+                ->when($endDate, fn($q) => $q->where('sales.sale_date', '<=', $endDate))
+                ->select('sale_items.product_id', DB::raw("SUM($saleExpr) as qty"))
+                ->groupBy('sale_items.product_id')->pluck('qty', 'product_id');
+
+            // 3d. Delivery Notes (DCs)
+            $dcExpr = "COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * GREATEST(1, COALESCE(products.pieces_per_box, 1)))";
+            $dcQuery = DB::table('delivery_note_items')
+                ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
+                ->join('products', 'products.id', '=', 'delivery_note_items.product_id')
+                ->whereIn('delivery_note_items.product_id', $productIds)
+                ->where('delivery_notes.status', '!=', 'cancelled')
+                ->when($branchId, fn($q) => $q->where('delivery_notes.branch_id', $branchId))
+                ->when($warehouseId, fn($q) => $q->where('delivery_note_items.warehouse_id', $warehouseId));
+
+            $dcBeforeMap = $startDate
+                ? (clone $dcQuery)->where('delivery_notes.delivery_date', '<', $startDate)
+                    ->select('delivery_note_items.product_id', DB::raw("SUM($dcExpr) as qty"))
+                    ->groupBy('delivery_note_items.product_id')->pluck('qty', 'product_id')
+                : collect();
+
+            $dcPeriodMap = (clone $dcQuery)
+                ->when($startDate, fn($q) => $q->where('delivery_notes.delivery_date', '>=', $startDate))
+                ->when($endDate, fn($q) => $q->where('delivery_notes.delivery_date', '<=', $endDate))
+                ->select('delivery_note_items.product_id', DB::raw("SUM($dcExpr) as qty"))
+                ->groupBy('delivery_note_items.product_id')->pluck('qty', 'product_id');
+
+            // 3e. Sale Returns
+            $srQuery = DB::table('sale_return_items')
+                ->join('sale_returns', 'sale_returns.id', '=', 'sale_return_items.sale_return_id')
+                ->whereIn('sale_return_items.product_id', $productIds)
+                ->where('sale_returns.status', 'posted')
+                ->when($branchId, fn($q) => $q->where('sale_returns.branch_id', $branchId))
+                ->when($warehouseId, fn($q) => $q->where('sale_return_items.warehouse_id', $warehouseId));
+
+            $srBeforeMap = $startDate
+                ? (clone $srQuery)->where('sale_returns.return_date', '<', $startDate)
+                    ->select('sale_return_items.product_id', DB::raw('SUM(sale_return_items.qty) as qty'))
+                    ->groupBy('sale_return_items.product_id')->pluck('qty', 'product_id')
+                : collect();
+
+            $srPeriodMap = (clone $srQuery)
+                ->when($startDate, fn($q) => $q->where('sale_returns.return_date', '>=', $startDate))
+                ->when($endDate, fn($q) => $q->where('sale_returns.return_date', '<=', $endDate))
+                ->select('sale_return_items.product_id', DB::raw('SUM(sale_return_items.qty) as qty'))
+                ->groupBy('sale_return_items.product_id')->pluck('qty', 'product_id');
+
+            // 3f. Purchase Returns
+            $prQuery = DB::table('purchase_return_items')
+                ->join('purchase_returns', 'purchase_returns.id', '=', 'purchase_return_items.purchase_return_id')
+                ->whereIn('purchase_return_items.product_id', $productIds)
+                ->when($branchId, fn($q) => $q->where('purchase_returns.branch_id', $branchId))
+                ->when($warehouseId, fn($q) => $q->where('purchase_return_items.warehouse_id', $warehouseId));
+
+            $prBeforeMap = $startDate
+                ? (clone $prQuery)->where('purchase_returns.return_date', '<', $startDate)
+                    ->select('purchase_return_items.product_id', DB::raw('SUM(purchase_return_items.qty) as qty'))
+                    ->groupBy('purchase_return_items.product_id')->pluck('qty', 'product_id')
+                : collect();
+
+            $prPeriodMap = (clone $prQuery)
+                ->when($startDate, fn($q) => $q->where('purchase_returns.return_date', '>=', $startDate))
+                ->when($endDate, fn($q) => $q->where('purchase_returns.return_date', '<=', $endDate))
+                ->select('purchase_return_items.product_id', DB::raw('SUM(purchase_return_items.qty) as qty'))
+                ->groupBy('purchase_return_items.product_id')->pluck('qty', 'product_id');
 
             // ── 4. Bulk purchase & sale amounts (Financials) ────────────────
             $pAmtMap = DB::table('purchase_items')
@@ -505,29 +586,35 @@ class ReportingController extends Controller
                 $ppb = max(1, (int)($p->pieces_per_box ?? 1));
                 $pid = $p->id;
 
-                // Live balance from warehouse_stocks (Real-time current)
-                $whGroup      = $whStockAll->get($pid, collect());
-                $liveBalance  = (float)$whGroup->sum('total_pieces');
+                $whGroup = $whStockAll->get($pid, collect());
 
-                // Movement summaries for the period
-                $mv = $movementsAll->get($pid) ?: (object)[
-                    'initial' => 0, 'purchased' => 0, 'pur_return' => 0, 
-                    'sold' => 0, 'sale_return' => 0, 'adjusted' => 0
-                ];
+                $obQty     = (float)$obRows->get($pid, 0);
+                $purBefore = (float)$purBeforeMap->get($pid, 0);
+                $salBefore = (float)$saleBeforeMap->get($pid, 0);
+                $dcBefore  = (float)$dcBeforeMap->get($pid, 0);
+                $srBefore  = (float)$srBeforeMap->get($pid, 0);
+                $prBefore  = (float)$prBeforeMap->get($pid, 0);
 
-                $initial    = (float)$mv->initial;
-                $purchased  = (float)$mv->purchased;
-                $purReturn  = (float)abs($mv->pur_return);
-                $sold       = (float)$mv->sold;
-                $saleReturn = (float)$mv->sale_return;
-                $adjusted   = (float)$mv->adjusted;
+                $initial    = $obQty + $purBefore - $salBefore - $dcBefore + $srBefore - $prBefore;
+                $purchased  = (float)$purPeriodMap->get($pid, 0);
+                $purReturn  = (float)$prPeriodMap->get($pid, 0);
+                $sold       = (float)$salePeriodMap->get($pid, 0) + (float)$dcPeriodMap->get($pid, 0);
+                $saleReturn = (float)$srPeriodMap->get($pid, 0);
+                $adjusted   = 0.0;
 
-                // Calculated period balance: Initial + In - Out
-                // Period Balance = initial + purchased - pur_return - sold + sale_return + adjusted
-                $periodBalance = $initial + $purchased - $purReturn - $sold + $saleReturn + $adjusted;
+                // Calculated period balance from transactions (always matches Product Ledger)
+                $periodBalance  = $initial + $purchased - $purReturn - $sold + $saleReturn + $adjusted;
+                $displayBalance = $periodBalance;
 
-                // If no date filters, period balance matches live balance (warehouse stock)
-                $displayBalance = (!$start && !$end) ? $liveBalance : $periodBalance;
+                if (
+                    $branchId
+                    && (!$statusFilter || $statusFilter === 'all')
+                    && (!$productId || $productId === 'all')
+                    && $initial == 0 && $purchased == 0 && $purReturn == 0
+                    && $sold == 0 && $saleReturn == 0 && $adjusted == 0 && $displayBalance == 0
+                ) {
+                    continue;
+                }
 
                 // Status (based on period-end balance)
                 $status = 'normal';
@@ -4518,7 +4605,7 @@ class ReportingController extends Controller
                 $saleBeforeQ = DB::table('sale_items')
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                     ->where('sale_items.product_id', $pId)
-                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery'])
+                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
                     ->whereNotExists(function ($query) {
                         $query->select(DB::raw(1))
                             ->from('delivery_notes')
@@ -4565,7 +4652,9 @@ class ReportingController extends Controller
                 if ($branchId)    $obQ->where('branch_id', $branchId);
                 if ($warehouseId) $obQ->where('warehouse_id', $warehouseId);
                 if ($startDate)   $obQ->where('created_at', '<', $startDate . ' 00:00:00');
-                $openingStockQty = (float)$obQ->sum('qty_remaining');
+                $openingStockQty = $startDate
+                    ? (float)$obQ->sum(DB::raw("COALESCE(NULLIF(qty_received, 0), qty_remaining)"))
+                    : 0.0;
 
                 $pOpeningBalance = $openingStockQty + $purchasedBefore - $soldBefore - $dcBefore + $saleRetBefore - $purchRetBefore;
 
@@ -4674,7 +4763,7 @@ class ReportingController extends Controller
                     ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
                     ->leftJoin('warehouses', 'warehouses.id', '=', 'sale_items.warehouse_id')
                     ->where('sale_items.product_id', $pId)
-                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery'])
+                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
                     ->whereNotExists(function ($query) {
                         $query->select(DB::raw(1))
                             ->from('delivery_notes')

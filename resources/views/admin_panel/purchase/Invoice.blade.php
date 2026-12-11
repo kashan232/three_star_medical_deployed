@@ -119,7 +119,8 @@ $logoSrc = file_exists($logoPath)
     <div class="company-info">
       <h1>THREE STARS MEDICAL SUPPLIES</h1>
       <div class="addr">
-        <strong>{{ $purchase->branch->name ?? 'Head Office' }} :</strong> {{ $purchase->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore.' }}<br>
+        <strong>{{ $purchase->branch->name ?? 'Head Office' }}</strong><br>
+        {{ $purchase->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore.' }}<br>
         <strong>Phone :</strong> {{ $purchase->branch->number ?? '0092-42-37353433' }} &nbsp; | &nbsp; <strong>GRN Invoice</strong>
       </div>
     </div>
