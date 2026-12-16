@@ -159,7 +159,7 @@ if (!$logoSrc) {
     $gstInvoiceEnabled = $sale->is_gst_invoice !== null
       ? (bool)$sale->is_gst_invoice
       : (float)($sale->total_gst ?? 0) > 0;
-    $showTaxInvoiceHeading = $gstInvoiceEnabled && (bool)($sale->enable_hs_code ?? false);
+    $showTaxInvoiceHeading = $gstInvoiceEnabled || ((float)($sale->total_gst ?? 0) > 0);
   @endphp
   <div class="doc-title">{{ $showTaxInvoiceHeading ? 'Sales Tax Invoice' : 'Estimate Invoice' }}</div>
 
@@ -202,6 +202,7 @@ if (!$logoSrc) {
   <!-- ITEMS TABLE -->
   @php 
     $hasGst = ((float)($sale->total_gst ?? 0) > 0);
+    $hasAdvTax = ((float)($sale->total_adv_tax ?? 0) > 0);
     $showHsCode = (bool)($sale->enable_hs_code ?? false);
     $grandPieces = 0; $grandGst = 0; $grandDiscount = 0; $grandBox = 0; $grandPackPieces = 0;
     $grandFree = 0;
@@ -232,6 +233,9 @@ if (!$logoSrc) {
         @if($hasGst)
         <th style="width:40px;">GST%</th>
         <th style="width:52px;">GST Amt</th>
+        @endif
+        @if($hasAdvTax)
+        <th style="width:52px;">Adv Tax</th>
         @endif
         <th style="width:70px;">Net Total</th>
       </tr>
@@ -275,7 +279,11 @@ if (!$logoSrc) {
                 $gstPct = round(($gstAmt / $taxableBase) * 100, 2);
             }
         }
+        $advTaxVal = (float)($item['adv_tax'] ?? 0);
+        $advTaxBase = ($totalPcs * (float)($item['price'] ?? 0)) - (float)($item['discount_amount'] ?? 0);
+        $advTaxAmt = ($advTaxVal > 0) ? (($advTaxBase + $gstAmt) * $advTaxVal / 100) : 0;
       @endphp
+      <tr>
         <td class="c">{{ $index + 1 }}</td>
         <td>
           <strong>{{ $item['item_name'] }}</strong>
@@ -307,21 +315,23 @@ if (!$logoSrc) {
         <td class="c">{{ $gstPct > 0 ? (fmod($gstPct, 1) == 0 ? number_format($gstPct, 0).'%' : number_format($gstPct, 1).'%') : '' }}</td>
         <td class="r">{{ $gstAmt > 0 ? number_format($gstAmt, 2) : '' }}</td>
         @endif
+        @if($hasAdvTax)
+        <td class="r">{{ $advTaxAmt > 0 ? number_format($advTaxAmt, 2) : '' }}</td>
+        @endif
         <td class="r"><strong>{{ number_format($item['total'], 2) }}</strong></td>
       </tr>
       @endforeach
       <!-- Grand Row -->
+      @php
+        $preQtyCols = 3 + ($showHsCode ? 1 : 0) + ($showExpiry ? 1 : 0) + ($showLot ? 1 : 0);
+      @endphp
       <tr style="background:#f4f4f4; font-weight:bold;">
-        <td colspan="{{ $showHsCode ? 6 : 5 }}" class="r" style="font-size:9.5px;color:#555;">Total Items: {{ count($saleItems) }}</td>
+        <td colspan="{{ $preQtyCols }}" class="r" style="font-size:9.5px;color:#555;">Total Items: {{ count($saleItems) }}</td>
         <td class="c">
           {{ $grandPackPieces > 0 ? "$grandBox.$grandPackPieces" : $grandBox }} <small>B.P</small>
         </td>
         <td class="c">{{ $grandFree > 0 ? $grandFree : '' }}</td>
-        @if($hasGst)
-        <td colspan="4"></td>
-        @else
-        <td colspan="2"></td>
-        @endif
+        <td colspan="{{ 2 + ($hasGst ? 2 : 0) + ($hasAdvTax ? 1 : 0) }}"></td>
         <td class="r" style="font-size:11px;">{{ number_format($sale->items->sum('total') ?: collect($saleItems)->sum('total'), 2) }}</td>
       </tr>
     </tbody>

@@ -1452,12 +1452,12 @@ class SaleController extends Controller
                 // Pakistan Standard line calculation:
                 // GST is ADDED on post-disc subtotal
                 $rowGstAmount = $postDiscSub * ($gstRate / 100);
-                // WHT is DEDUCTED (applied on post-disc subtotal, NOT on GST)
-                $incTaxAmt    = $postDiscSub * ($incTaxPct / 100);
                 // Advance Tax is ADDED on the post-discount subtotal plus GST.
                 $advTaxAmt    = AdvanceTaxCalculator::amount($postDiscSub, $rowGstAmount, $advTaxVal, $advTaxType);
-                // Line total stored: subtotal + GST - WHT + Adv
-                $lineTotal    = $postDiscSub + $rowGstAmount - $incTaxAmt + $advTaxAmt;
+                // Income Tax (WHT) is DEDUCTED on total after GST and Advance Tax
+                $incTaxAmt    = ($postDiscSub + $rowGstAmount + $advTaxAmt) * ($incTaxPct / 100);
+                // Line total stored: subtotal + GST + Adv - WHT
+                $lineTotal    = $postDiscSub + $rowGstAmount + $advTaxAmt - $incTaxAmt;
 
                 $saleItem = new SaleItem;
                 $saleItem->sale_id = $sale->id;
@@ -1908,6 +1908,8 @@ class SaleController extends Controller
                 'gst' => (float) ($item->gst_percent ?? $item->gst ?? 0),
                 'gst_percent' => (float) ($item->gst_percent ?? $item->gst ?? 0),
                 'gst_amount' => (float) $item->gst_amount,
+                'inc_tax' => (float) ($item->inc_tax ?? 0),
+                'adv_tax' => (float) ($item->adv_tax ?? 0),
                 'uom_factor' => (int) ($item->uom_factor ?: (($item->total_pieces > 0 && (float)$item->qty > 0) ? round($item->total_pieces / (float)$item->qty) : 1)),
                 'color' => json_decode($item->color, true) ?? [],
                 'pieces_per_box' => $item->product->pieces_per_box ?? 1,

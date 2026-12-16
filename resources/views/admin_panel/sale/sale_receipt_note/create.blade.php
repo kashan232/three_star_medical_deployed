@@ -1885,10 +1885,10 @@
             const advTaxVal  = num($row.find('.adv-tax').val());
             const advTaxType = $row.find('.adv-tax-type').val() || 'percent';
 
-            const incTaxAmt = subTotal * (incTaxPct / 100); // WHT: DEDUCTED
             const advTaxAmt = (advTaxType === 'percent') ? ((subTotal + gstAmt) * (advTaxVal / 100)) : advTaxVal; // Adv: ADDED
-            // Line net: sub + GST - WHT + Adv
-            const netTotal  = subTotal + gstAmt - incTaxAmt + advTaxAmt;
+            const incTaxAmt = (subTotal + gstAmt + advTaxAmt) * (incTaxPct / 100); // WHT: DEDUCTED after GST & Adv
+            // Line net: sub + GST + Adv - WHT
+            const netTotal  = subTotal + gstAmt + advTaxAmt - incTaxAmt;
 
             $row.find('.row-sub-total').val(subTotal.toFixed(2));
             $row.find('.row-net-total').val(netTotal.toFixed(2));
@@ -1927,11 +1927,10 @@
                 
                 let rowGst    = num($r.find('.gst-amount-row').val());
                 let rowSub    = num($r.find('.row-sub-total').val());
-                let rowIncTax = rowSub * (num($r.find('.inc-tax').val()) / 100);
-
                 let rowAdvTaxVal  = num($r.find('.adv-tax').val());
                 let rowAdvTaxType = $r.find('.adv-tax-type').val() || 'percent';
                 let rowAdvTax     = (rowAdvTaxType === 'percent') ? ((rowSub + rowGst) * (rowAdvTaxVal / 100)) : rowAdvTaxVal;
+                let rowIncTax     = (rowSub + rowGst + rowAdvTax) * (num($r.find('.inc-tax').val()) / 100);
 
                 let sub       = num($r.find('.row-sub-total').val());
 
