@@ -3118,8 +3118,9 @@ class ReportingController extends Controller
         // If vendor is also a customer, use unified combined ledger data
         if ($twinCustomer) {
             $custReq = new Request(array_merge($request->all(), ['customer_id' => $twinCustomer->id]));
-            $custData = $this->buildCustomerLedgerData($custReq);
-            if (is_array($custData)) {
+            $custResp = $this->buildCustomerLedgerData($custReq);
+            $custData = $custResp instanceof \Illuminate\Http\JsonResponse ? $custResp->getData(true) : $custResp;
+            if (is_array($custData) && !isset($custData['error'])) {
                 $custData['vendor'] = [
                     'id'                => $vendor->id,
                     'vendor_id'         => $vendor->vendor_code ?? $vendor->id,
@@ -3131,7 +3132,7 @@ class ReportingController extends Controller
                     'twin_customer_name'=> $twinCustomer->customer_name,
                 ];
                 $custData['is_dual'] = true;
-                return $custData;
+                return $custResp instanceof \Illuminate\Http\JsonResponse ? response()->json($custData) : $custData;
             }
         }
 

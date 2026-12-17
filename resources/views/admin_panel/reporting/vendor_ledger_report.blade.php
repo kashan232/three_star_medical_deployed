@@ -747,7 +747,7 @@
             const now = new Date();
             const pad = n => String(n).padStart(2, '0');
             const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-            const firstOfMonth = today.slice(0, 7) + '-01';
+            const firstOfMonth = '2000-01-01';
             document.getElementById('sel_start').value = firstOfMonth;
             document.getElementById('sel_end').value = today;
 
@@ -934,8 +934,8 @@
                 <div class="cust-meta">
                     <span>📱 ${v.mobile}</span>
                     <span>📍 ${v.address}</span>
-                    <span>💳 Opening Bal: Rs ${fmt(v.opening_balance)}</span>
-                    ${v.has_twin_customer ? '<span style="opacity:.8;font-size:.75rem;">⚠️ Net balance = Purchase payable − Sales receivable</span>' : ''}
+                    <span>💳 Opening Bal: Rs ${fmt(v.has_twin_customer ? Math.abs(ob) : v.opening_balance)}</span>
+                    ${v.has_twin_customer ? '<span style="opacity:.8;font-size:.75rem;">⚠️ Net balance = Sales receivable − Purchase payable</span>' : ''}
                 </div>
             </div>
             <div style="text-align:right;">
@@ -1072,8 +1072,10 @@
             </tr>`;
 
                 // Closing Balance row
-                const cbClass = cb >= 0 ? 'bal-cr' : 'bal-dr';
-                const cbLabel = cb > 0.01 ? 'Payable (Cr)' : (cb < -0.01 ? 'Advance (Dr)' : 'Settled');
+                const cbClass = isDual ? (cb >= 0 ? 'bal-dr' : 'bal-cr') : (cb >= 0 ? 'bal-cr' : 'bal-dr');
+                const cbLabel = isDual
+                    ? (cb > 0.01 ? 'Receivable (Dr)' : (cb < -0.01 ? 'Payable (Cr)' : 'Settled'))
+                    : (cb > 0.01 ? 'Payable (Cr)' : (cb < -0.01 ? 'Advance (Dr)' : 'Settled'));
                 html += `
             <tr class="row-closing">
                 <td colspan="4" style="text-align:right;">

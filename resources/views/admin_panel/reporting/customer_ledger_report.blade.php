@@ -748,7 +748,7 @@
             const now = new Date();
             const pad = n => String(n).padStart(2, '0');
             const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-            const firstOfMonth = today.slice(0, 7) + '-01';
+            const firstOfMonth = '2000-01-01';
             document.getElementById('sel_start').value = firstOfMonth;
             document.getElementById('sel_end').value = today;
 

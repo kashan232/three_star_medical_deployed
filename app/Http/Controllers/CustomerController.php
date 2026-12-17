@@ -115,14 +115,16 @@ class CustomerController extends Controller
             ->get();
 
         $zones = \App\Models\Zone::orderBy('zone', 'asc')->get();
+        $vendors = \App\Models\Vendor::orderBy('name')->get(['id', 'name', 'vendor_code']);
 
-        return view('admin_panel.customers.create', compact('latestId', 'salesOfficers', 'zones'));
+        return view('admin_panel.customers.create', compact('latestId', 'salesOfficers', 'zones', 'vendors'));
     }
 
     public function store(Request $request)
     {
         $data = $request->validate([
             'customer_id'      => 'required|unique:customers',
+            'linked_vendor_id' => 'nullable|integer|exists:vendors,id',
             'customer_name'    => 'nullable',
             'customer_name_ur' => 'nullable',
             'cnic'             => 'nullable',
@@ -207,7 +209,9 @@ class CustomerController extends Controller
             ->orderBy('first_name')
             ->get();
 
-        return view('admin_panel.customers.edit', compact('customer', 'salesOfficers'));
+        $vendors = \App\Models\Vendor::orderBy('name')->get(['id', 'name', 'vendor_code']);
+
+        return view('admin_panel.customers.edit', compact('customer', 'salesOfficers', 'vendors'));
     }
 
     public function update(Request $request, $id)
@@ -219,6 +223,10 @@ class CustomerController extends Controller
             $data['credit_terms'] = $data['custom_credit_terms'] ?? null;
         }
         unset($data['custom_credit_terms']);
+
+        if (array_key_exists('linked_vendor_id', $data) && empty($data['linked_vendor_id'])) {
+            $data['linked_vendor_id'] = null;
+        }
 
         $customer->update($data);
 

@@ -177,8 +177,14 @@ if (!$logoSrc) {
       <div class="prow" style="justify-content:flex-end;"><span class="plbl">Invoice # :</span><span><strong>{{ $sale->invoice_no ?? $sale->id }}</strong></span></div>
       <div class="prow" style="justify-content:flex-end;"><span class="plbl">Sale Date :</span><span>{{ $sale->sale_date ? \Carbon\Carbon::parse($sale->sale_date)->format('d/m/Y') : $sale->created_at->format('d/m/Y') }}</span></div>
       <div class="prow" style="justify-content:flex-end;"><span class="plbl">Posted :</span><span>{{ $sale->created_at->format('d/m/Y H:i') }}</span></div>
-      @if($sale->reference || $sale->sale_order_no)
-      <div class="prow" style="justify-content:flex-end;"><span class="plbl">Ref / SO # :</span><span>{{ $sale->reference ?? $sale->sale_order_no }}</span></div>
+      @php
+          $soRef = (!empty($sale->sale_order_no) && $sale->sale_order_no !== '000000')
+              ? $sale->sale_order_no
+              : (str_starts_with((string) $sale->invoice_no, 'SO-') ? $sale->invoice_no : null);
+          $displayRef = $sale->reference ?: $soRef;
+      @endphp
+      @if($displayRef)
+      <div class="prow" style="justify-content:flex-end;"><span class="plbl">Ref / SO # :</span><span>{{ $displayRef }}</span></div>
       @endif
       @if($sale->order_no)
       <div class="prow" style="justify-content:flex-end;"><span class="plbl">Order # :</span><span>{{ $sale->order_no }}</span></div>
@@ -186,7 +192,7 @@ if (!$logoSrc) {
     </div>
     <div class="barcode-right">
       <div style="display:flex;justify-content:center;padding:2px 0;">
-        {!! DNS1D::getBarcodeHTML($sale->invoice_no ?? (string)$sale->id, 'C128', 1, 35) !!}
+        <img src="data:image/png;base64,{!! DNS1D::getBarcodePNG($sale->invoice_no ?? (string)$sale->id, 'C128', 1.5, 38) !!}" alt="{{ $sale->invoice_no ?? $sale->id }}" style="height:35px;max-width:160px;display:block;">
       </div>
       <div class="barcode-num">{{ $sale->invoice_no ?? $sale->id }}</div>
     </div>

@@ -122,6 +122,17 @@
                                 value="{{ $customer->opening_balance ?? 0 }}">
                         </div>
                         <div class="col-md-4">
+                            <label class="text-primary fw-bold">Linked Vendor (Dual Party):</label>
+                            <select class="form-control" name="linked_vendor_id">
+                                <option value="">-- Auto Match / None --</option>
+                                @foreach($vendors ?? [] as $v)
+                                    <option value="{{ $v->id }}" {{ (int)($customer->linked_vendor_id ?? 0) === (int)$v->id ? 'selected' : '' }}>
+                                        {{ $v->name }} ({{ $v->vendor_code ?? $v->id }})
+                                    </option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="col-md-4">
                             <label class="text-success fw-bold">Credit Limit:</label>
                             <input type="number" step="0.01" class="form-control border-success bg-light" name="balance_range"
                                 value="{{ $customer->balance_range ?? 0 }}">

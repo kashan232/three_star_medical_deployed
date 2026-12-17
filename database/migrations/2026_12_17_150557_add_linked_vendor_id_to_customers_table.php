@@ -1,7 +1,6 @@
 <?php
 
 use App\Models\Customer;
-use App\Models\Vendor;
 use App\Services\DualPartyLedgerService;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
@@ -17,31 +16,12 @@ return new class extends Migration
             });
         }
 
-        // Auto-link existing dual-party customers & vendors
+        // Auto-link existing dual-party customers & vendors (deterministic branch-scoped matching only)
         $service = app(DualPartyLedgerService::class);
-        $vendors = Vendor::all();
         $customers = Customer::whereNull('linked_vendor_id')->get();
 
         foreach ($customers as $customer) {
             $twin = $service->findTwinVendor($customer);
-
-            if (!$twin) {
-                $cName = DualPartyLedgerService::cleanBaseName($customer->customer_name ?? '');
-                if (strlen($cName) >= 5) {
-                    $bestVendor = null;
-                    $bestPct = 0;
-                    foreach ($vendors as $v) {
-                        $vName = DualPartyLedgerService::cleanBaseName($v->name ?? '');
-                        if (strlen($vName) < 5) continue;
-                        similar_text($cName, $vName, $pct);
-                        if ($pct >= 88 && $pct > $bestPct) {
-                            $bestPct = $pct;
-                            $bestVendor = $v;
-                        }
-                    }
-                    $twin = $bestVendor;
-                }
-            }
 
             if ($twin) {
                 $customer->linked_vendor_id = $twin->id;

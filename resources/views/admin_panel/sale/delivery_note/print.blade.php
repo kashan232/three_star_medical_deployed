@@ -165,7 +165,7 @@ body.hide-dc-date #dc-date-container, body.hide-dc-date #ord-date-container{disp
     </div>
     <div class="barcode-area">
         <div style="display:flex;justify-content:center;padding:2px 0;">
-            {!! DNS1D::getBarcodeHTML($dc->dc_no ?? (string)$dc->id, 'C128', 1, 35) !!}
+            <img src="data:image/png;base64,{!! DNS1D::getBarcodePNG($dc->dc_no ?? (string)$dc->id, 'C128', 1.5, 38) !!}" alt="{{ $dc->dc_no }}" style="height:35px;max-width:160px;display:block;">
         </div>
         <div class="barcode-num">{{ $dc->dc_no }}</div>
     </div>

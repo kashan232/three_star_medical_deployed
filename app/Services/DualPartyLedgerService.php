@@ -52,6 +52,7 @@ class DualPartyLedgerService
             if ($linked) return $linked;
         }
 
+        $branchId = $customer->branch_id;
         $cCode = trim($customer->customer_id ?? '');
         $cCnic = preg_replace('/[^0-9]/', '', $customer->cnic ?? '');
         $cPhone = preg_replace('/[^0-9]/', '', $customer->mobile ?? '');
@@ -62,22 +63,26 @@ class DualPartyLedgerService
 
         // 1. Direct code exact match (e.g. 1 == 1 or CUST-0001 == CUST-0001 or CUST-0234 == CUST-0234)
         if ($cCode !== '') {
-            $v = Vendor::where('vendor_code', $cCode)->first();
+            $v = Vendor::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->where('vendor_code', $cCode)->first();
             if ($v) return $v;
         }
 
         // 2. CNIC exact match (when at least 10 digits)
         if (strlen($cCnic) >= 10) {
-            $v = Vendor::where(function ($q) use ($customer, $cCnic) {
-                $q->where('cnic', $customer->cnic)
-                  ->orWhereRaw("REPLACE(REPLACE(REPLACE(cnic, '-', ''), ' ', ''), '.', '') = ?", [$cCnic]);
-            })->first();
+            $v = Vendor::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->where(function ($q) use ($customer, $cCnic) {
+                    $q->where('cnic', $customer->cnic)
+                      ->orWhereRaw("REPLACE(REPLACE(REPLACE(cnic, '-', ''), ' ', ''), '.', '') = ?", [$cCnic]);
+                })->first();
             if ($v) return $v;
         }
 
+        $branchVendors = Vendor::when($branchId, fn($q) => $q->where('branch_id', $branchId))->get();
+
         // 3. Exact Name match (ignoring whitespace / case / non-breaking spaces)
         if (strlen($cName) >= 3) {
-            $v = Vendor::all()->first(function($item) use ($cName) {
+            $v = $branchVendors->first(function($item) use ($cName) {
                 return self::normalizeString($item->name) === $cName;
             });
             if ($v) return $v;
@@ -85,7 +90,7 @@ class DualPartyLedgerService
 
         // 4. Clean Base Name match (handles extra spaces, punctuation, BROTHER vs BROTHERS, etc.)
         if (strlen($cBase) >= 4) {
-            $v = Vendor::all()->first(function($item) use ($cBase) {
+            $v = $branchVendors->first(function($item) use ($cBase) {
                 return self::cleanBaseName($item->name) === $cBase;
             });
             if ($v) return $v;
@@ -93,7 +98,7 @@ class DualPartyLedgerService
 
         // 5. Phone / Mobile match (when at least 10 digits)
         if (strlen($cPhone) >= 10 && !preg_match('/^0+$/', $cPhone)) {
-            $v = Vendor::all()->first(function($item) use ($cPhone) {
+            $v = $branchVendors->first(function($item) use ($cPhone) {
                 $vPhone = preg_replace('/[^0-9]/', '', $item->phone ?? '');
                 return strlen($vPhone) >= 10 && $vPhone === $cPhone;
             });
@@ -102,18 +107,20 @@ class DualPartyLedgerService
 
         // 6. Email match (valid email)
         if (strlen($cEmail) >= 6 && filter_var($cEmail, FILTER_VALIDATE_EMAIL)) {
-            $v = Vendor::whereRaw('LOWER(TRIM(email)) = ?', [$cEmail])->first();
+            $v = Vendor::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->whereRaw('LOWER(TRIM(email)) = ?', [$cEmail])->first();
             if ($v) return $v;
         }
 
         // 7. Code numeric suffix match + Name similarity / ID match
         if ($cNum && strlen($cBase) >= 4) {
             $pad = str_pad($cNum, 4, '0', STR_PAD_LEFT);
-            $v = Vendor::where(function ($q) use ($pad) {
-                $q->where('vendor_code', "VND-{$pad}")
-                  ->orWhere('vendor_code', "VEND-{$pad}")
-                  ->orWhere('vendor_code', "V-{$pad}");
-            })->first();
+            $v = Vendor::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->where(function ($q) use ($pad) {
+                    $q->where('vendor_code', "VND-{$pad}")
+                      ->orWhere('vendor_code', "VEND-{$pad}")
+                      ->orWhere('vendor_code', "V-{$pad}");
+                })->first();
 
             if ($v && (self::cleanBaseName($v->name) === $cBase || $v->id === $customer->id)) {
                 return $v;
@@ -128,7 +135,11 @@ class DualPartyLedgerService
      */
     public function findTwinCustomer(Vendor $vendor): ?Customer
     {
-        $linked = Customer::where('linked_vendor_id', $vendor->id)->first();
+        $branchId = $vendor->branch_id;
+        $linked = Customer::where('linked_vendor_id', $vendor->id)
+            ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+            ->first()
+            ?? Customer::where('linked_vendor_id', $vendor->id)->first();
         if ($linked) return $linked;
 
         $vCode = trim($vendor->vendor_code ?? '');
@@ -141,22 +152,26 @@ class DualPartyLedgerService
 
         // 1. Direct code exact match
         if ($vCode !== '') {
-            $c = Customer::where('customer_id', $vCode)->first();
+            $c = Customer::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->where('customer_id', $vCode)->first();
             if ($c) return $c;
         }
 
         // 2. CNIC exact match
         if (strlen($vCnic) >= 10) {
-            $c = Customer::where(function ($q) use ($vendor, $vCnic) {
-                $q->where('cnic', $vendor->cnic)
-                  ->orWhereRaw("REPLACE(REPLACE(REPLACE(cnic, '-', ''), ' ', ''), '.', '') = ?", [$vCnic]);
-            })->first();
+            $c = Customer::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->where(function ($q) use ($vendor, $vCnic) {
+                    $q->where('cnic', $vendor->cnic)
+                      ->orWhereRaw("REPLACE(REPLACE(REPLACE(cnic, '-', ''), ' ', ''), '.', '') = ?", [$vCnic]);
+                })->first();
             if ($c) return $c;
         }
 
+        $branchCustomers = Customer::when($branchId, fn($q) => $q->where('branch_id', $branchId))->get();
+
         // 3. Exact Name match (ignoring whitespace / case / non-breaking spaces)
         if (strlen($vName) >= 3) {
-            $c = Customer::all()->first(function($item) use ($vName) {
+            $c = $branchCustomers->first(function($item) use ($vName) {
                 return self::normalizeString($item->customer_name) === $vName;
             });
             if ($c) return $c;
@@ -164,7 +179,7 @@ class DualPartyLedgerService
 
         // 4. Clean Base Name match
         if (strlen($vBase) >= 4) {
-            $c = Customer::all()->first(function($item) use ($vBase) {
+            $c = $branchCustomers->first(function($item) use ($vBase) {
                 return self::cleanBaseName($item->customer_name) === $vBase;
             });
             if ($c) return $c;
@@ -172,7 +187,7 @@ class DualPartyLedgerService
 
         // 5. Phone / Mobile match
         if (strlen($vPhone) >= 10 && !preg_match('/^0+$/', $vPhone)) {
-            $c = Customer::all()->first(function($item) use ($vPhone) {
+            $c = $branchCustomers->first(function($item) use ($vPhone) {
                 $cPhone = preg_replace('/[^0-9]/', '', $item->mobile ?? '');
                 return strlen($cPhone) >= 10 && $cPhone === $vPhone;
             });
@@ -181,17 +196,19 @@ class DualPartyLedgerService
 
         // 6. Email match
         if (strlen($vEmail) >= 6 && filter_var($vEmail, FILTER_VALIDATE_EMAIL)) {
-            $c = Customer::whereRaw('LOWER(TRIM(email_address)) = ?', [$vEmail])->first();
+            $c = Customer::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->whereRaw('LOWER(TRIM(email_address)) = ?', [$vEmail])->first();
             if ($c) return $c;
         }
 
         // 7. Code numeric suffix match + Name similarity / ID match
         if ($vNum && strlen($vBase) >= 4) {
             $pad = str_pad($vNum, 4, '0', STR_PAD_LEFT);
-            $c = Customer::where(function ($q) use ($pad) {
-                $q->where('customer_id', "CUST-{$pad}")
-                  ->orWhere('customer_id', "C-{$pad}");
-            })->first();
+            $c = Customer::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->where(function ($q) use ($pad) {
+                    $q->where('customer_id', "CUST-{$pad}")
+                      ->orWhere('customer_id', "C-{$pad}");
+                })->first();
 
             if ($c && (self::cleanBaseName($c->customer_name) === $vBase || $c->id === $vendor->id)) {
                 return $c;

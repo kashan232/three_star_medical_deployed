@@ -313,6 +313,15 @@
                             <input type="number" step="0.01" class="modern-control" name="opening_balance"
                                 value="0" style="border-color: #fca5a5; background: #fff1f2;">
                         </div>
+                        <div class="input-group-modern" style="grid-column: span 4;">
+                            <label class="modern-label text-primary">Linked Vendor (Dual Party - Optional)</label>
+                            <select class="modern-control" name="linked_vendor_id">
+                                <option value="">-- Auto Match / None --</option>
+                                @foreach($vendors ?? [] as $v)
+                                    <option value="{{ $v->id }}">{{ $v->name }} ({{ $v->vendor_code ?? $v->id }})</option>
+                                @endforeach
+                            </select>
+                        </div>
                         <div class="input-group-modern" style="grid-column: span 2;">
                             <label class="modern-label text-success">Credit Limit</label>
                             <input type="number" step="0.01" class="modern-control" name="balance_range"
