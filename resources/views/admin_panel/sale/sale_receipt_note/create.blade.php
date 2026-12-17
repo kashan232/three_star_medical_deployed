@@ -541,6 +541,7 @@
                     <input type="hidden" name="action" id="action" value="post">
                     <input type="hidden" name="draft_id" id="draft_id_input" value="">
                     <input type="hidden" name="dc_id" id="dc_id_input" value="">
+                    <input type="hidden" name="dc_ids" id="dc_ids_input" value="">
                     <input type="hidden" name="mode" value="{{ request()->query('mode') }}">
 
                     <!-- Page Header Top -->
@@ -1157,6 +1158,9 @@
                                         data-customer-id="{{ $dc->customer_id }}"
                                         data-search="{{ strtolower($dc->dc_no . ' ' . ($dc->customer->customer_name ?? '')) }}">
                                         <td>
+                                            @if (!$isSoMode)
+                                                <input type="checkbox" class="form-check-input dc-multi-chk me-1" value="{{ $dc->id }}" data-customer-id="{{ $dc->customer_id }}" title="Select to merge multiple DCs">
+                                            @endif
                                             <i class="bi bi-file-earmark-arrow-down text-warning"></i>
                                         </td>
                                         <td><span class="badge bg-warning text-dark border">{{ $dc->dc_no }}</span>
@@ -1192,6 +1196,16 @@
                                         </td>
                                     </tr>
                                 @endforeach
+                                @if (!$isSoMode)
+                                    <tr id="multiDcImportBar" style="display:none; background:#eff6ff;">
+                                        <td colspan="7" class="text-end py-2 px-3">
+                                            <span class="me-3 text-primary fw-bold small" id="multiDcCountText">0 DCs selected</span>
+                                            <button type="button" class="btn btn-primary btn-sm rounded-pill px-4" onclick="importSelectedDcs()">
+                                                <i class="bi bi-layers me-1"></i> Import Selected DCs Together
+                                            </button>
+                                        </td>
+                                    </tr>
+                                @endif
 
                                 @if (!$hasDraftItems)
                                     <tr id="emptyBookedRow">
@@ -2553,6 +2567,59 @@
                     recalcSummary();
                     checkEmptyState();
                 });
+            });
+        }
+
+        $(document).on('change', '.dc-multi-chk', function() {
+            let count = $('.dc-multi-chk:checked').length;
+            if (count > 0) {
+                $('#multiDcCountText').text(count + ' DC(s) selected');
+                $('#multiDcImportBar').show();
+            } else {
+                $('#multiDcImportBar').hide();
+            }
+        });
+
+        function importSelectedDcs() {
+            let ids = $('.dc-multi-chk:checked').map(function() { return $(this).val(); }).get();
+            if (!ids.length) return;
+
+            if (window.ERPImportLoader) window.ERPImportLoader.start();
+            $('#dc_ids_input').val(ids.join(','));
+            $('#dc_id_input').val(ids[0]);
+
+            let requests = ids.map(id => $.getJSON('{{ url("sales/dc-details") }}/' + id));
+            Promise.all(requests).then(function(results) {
+                let first = results[0];
+                if (first.sale_id) $('#draft_id_input').val(first.sale_id);
+                if (first.customer_id) {
+                    $('#customer_id').val(first.customer_id);
+                    $('#customer_name_display').val(first.customer_name || (first.customer ? first.customer.customer_name : ''));
+                }
+                if (first.employee_id) {
+                    $('#sales_officer_id').val(first.employee_id);
+                    $('#sales_officer_display').val(first.employee_name || '');
+                }
+                if (first.commission_percentage !== undefined && first.commission_percentage !== null) {
+                    $('#commission_percentage').val(first.commission_percentage);
+                }
+                let headerWh = first.warehouse_id || (first.items && first.items.length ? first.items[0].warehouse_id : '');
+                if (headerWh) $('#warehouse_id_header').val(headerWh).trigger('change');
+
+                let dcNos = results.map(d => d.grouped_dc_no || d.dc_no).filter(Boolean);
+                $('input[name="vendor_bill_no"]').val(dcNos.join(', '));
+
+                let allItems = [];
+                results.forEach(d => {
+                    if (d.items && d.items.length) allItems = allItems.concat(d.items);
+                });
+                populateImportedItems(allItems, headerWh);
+
+                if (window.ERPImportLoader) window.ERPImportLoader.stop();
+                $('#bookedItemsModal').modal('hide');
+            }).catch(function() {
+                if (window.ERPImportLoader) window.ERPImportLoader.stop();
+                Swal.fire('Error', 'Failed to import selected DCs.', 'error');
             });
         }
 

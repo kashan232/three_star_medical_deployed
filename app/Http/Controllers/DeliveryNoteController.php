@@ -240,7 +240,15 @@ class DeliveryNoteController extends Controller
                 'packings' => $p->packings->map(fn($u) => ['id' => $u->id, 'name' => $u->name, 'pieces_per_box' => $u->pieces_per_box])
             ]);
 
-        return view('admin_panel.sale.delivery_note.edit', compact('dc', 'branchName', 'branchId', 'warehouses', 'customers', 'products'));
+        $saleOrders = !$dc->sale_id
+            ? Sale::with('customer_relation')
+                ->whereIn('sale_status', ['draft', 'in_delivery', 'delivered'])
+                ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->latest()
+                ->get(['id', 'invoice_no', 'customer_id', 'sale_date'])
+            : collect();
+
+        return view('admin_panel.sale.delivery_note.edit', compact('dc', 'branchName', 'branchId', 'warehouses', 'customers', 'products', 'saleOrders'));
     }
 
     public function update(Request $request, $id)

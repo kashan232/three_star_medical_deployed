@@ -47,6 +47,11 @@ class DualPartyLedgerService
      */
     public function findTwinVendor(Customer $customer): ?Vendor
     {
+        if (!empty($customer->linked_vendor_id)) {
+            $linked = Vendor::find($customer->linked_vendor_id);
+            if ($linked) return $linked;
+        }
+
         $cCode = trim($customer->customer_id ?? '');
         $cCnic = preg_replace('/[^0-9]/', '', $customer->cnic ?? '');
         $cPhone = preg_replace('/[^0-9]/', '', $customer->mobile ?? '');
@@ -123,6 +128,9 @@ class DualPartyLedgerService
      */
     public function findTwinCustomer(Vendor $vendor): ?Customer
     {
+        $linked = Customer::where('linked_vendor_id', $vendor->id)->first();
+        if ($linked) return $linked;
+
         $vCode = trim($vendor->vendor_code ?? '');
         $vCnic = preg_replace('/[^0-9]/', '', $vendor->cnic ?? '');
         $vPhone = preg_replace('/[^0-9]/', '', $vendor->phone ?? '');

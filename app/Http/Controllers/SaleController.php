@@ -38,7 +38,7 @@ class SaleController extends Controller
     {
         $branchId = $this->getBranchId();
         $sales = Sale::with(['customer_relation', 'items.product', 'returns', 'payments', 'createdBy'])
-            ->whereIn('sale_status', ['draft'])
+            ->whereIn('sale_status', ['draft', 'in_delivery'])
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->latest()
             ->get();
@@ -1321,7 +1321,11 @@ class SaleController extends Controller
             $sale->save(); // Save first to get ID
 
             // 3. Process Items
-            $hasDcOnSale = $request->filled('dc_id') || ($sale->id && \App\Models\DeliveryNote::where('sale_id', $sale->id)->where('status', '!=', 'cancelled')->exists());
+            $dcIds = array_values(array_filter(array_map('intval', explode(',', (string) $request->input('dc_ids', '')))));
+            if ($request->filled('dc_id') && !in_array((int) $request->dc_id, $dcIds)) {
+                $dcIds[] = (int) $request->dc_id;
+            }
+            $hasDcOnSale = !empty($dcIds) || ($sale->id && \App\Models\DeliveryNote::where('sale_id', $sale->id)->where('status', '!=', 'cancelled')->exists());
 
             // Delete old items if updating
             if (! $isNew) {
@@ -1494,9 +1498,8 @@ class SaleController extends Controller
 
                 // Link Batches (Lot/Expiry tracking) and deduct if direct sale (SIN)
                 $batchId = isset($request->batch_id[$index]) ? $request->batch_id[$index] : null;
-                if ($request->filled('dc_id')) {
-                    $dcId = (int)$request->dc_id;
-                    $dcItem = \App\Models\DeliveryNoteItem::where('dc_note_id', $dcId)
+                if (!empty($dcIds)) {
+                    $dcItem = \App\Models\DeliveryNoteItem::whereIn('dc_note_id', $dcIds)
                         ->where('product_id', $pid)
                         ->whereNull('sale_item_id')
                         ->first();
@@ -1700,10 +1703,9 @@ class SaleController extends Controller
                 }
             }
 
-            // If created from an Advance DC, link the Delivery Note
-            if ($request->filled('dc_id')) {
-                $dcId = (int)$request->dc_id;
-                \App\Models\DeliveryNote::where('id', $dcId)->update([
+            // If created from an Advance DC (or multiple DCs), link the Delivery Note(s)
+            if (!empty($dcIds)) {
+                \App\Models\DeliveryNote::whereIn('id', $dcIds)->update([
                     'sale_id' => $sale->id
                 ]);
             }

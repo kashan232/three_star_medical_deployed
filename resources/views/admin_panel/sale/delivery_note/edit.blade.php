@@ -112,6 +112,22 @@
                     </div>
                 @endif
 
+                @if (!$dc->sale_id && isset($saleOrders) && $saleOrders->count() > 0)
+                    <div class="alert alert-info border-0 shadow-sm mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2" style="border-radius:12px;">
+                        <div>
+                            <i class="fas fa-link me-2"></i>
+                            <strong>Link Advance DC to Sale Order (Optional):</strong>
+                            <span class="small text-muted ms-1">Agar is Advance DC ko kisi Sale Order ke saath group karna ho to select karein.</span>
+                        </div>
+                        <select class="form-select form-select-sm" style="max-width:340px;" onchange="document.getElementById('saleId').value = this.value;">
+                            <option value="">-- Keep as Advance DC (Unlinked) --</option>
+                            @foreach ($saleOrders as $so)
+                                <option value="{{ $so->id }}">{{ $so->invoice_no }} — {{ $so->customer_relation->customer_name ?? 'N/A' }} ({{ $so->sale_date }})</option>
+                            @endforeach
+                        </select>
+                    </div>
+                @endif
+
                 <div class="row g-3 mb-3">
                     <div class="col-lg-7">
                         <div class="card-section h-100">

@@ -153,6 +153,15 @@ class CustomerController extends Controller
             'branch_id' => $this->getBranchId() ?? 1,
         ]));
 
+        // Auto-link with matching Vendor if dual-party
+        if (empty($customer->linked_vendor_id)) {
+            $twinVendor = app(\App\Services\DualPartyLedgerService::class)->findTwinVendor($customer);
+            if ($twinVendor) {
+                $customer->linked_vendor_id = $twinVendor->id;
+                $customer->saveQuietly();
+            }
+        }
+
         // Ensure 6 default COA accounts exist whenever a customer is created
         $balanceService = app(\App\Services\BalanceService::class);
         $balanceService->ensureDefaultCOA();

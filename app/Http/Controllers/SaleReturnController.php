@@ -297,7 +297,8 @@ class SaleReturnController extends Controller
         $validated = $request->validate([
             'sale_id' => 'nullable|exists:sales,id',
             'customer_id' => 'required|exists:customers,id',
-            'warehouse_id' => 'required|exists:warehouses,id',
+            'warehouse_id' => 'required',
+            'warehouse_id.*' => 'nullable|exists:warehouses,id',
             'return_date' => 'required|date',
             'product_id' => 'required|array',
             'product_id.*' => 'required|exists:products,id',
@@ -325,7 +326,7 @@ class SaleReturnController extends Controller
             }
         }
 
-        $sale = $validated['sale_id'] ? Sale::find($validated['sale_id']) : null;
+        $sale = !empty($validated['sale_id']) ? Sale::find($validated['sale_id']) : null;
         $branchId = $this->getBranchId() ?? ($sale ? $sale->branch_id : null) ?? (int) ($request->branch_id ?? 0);
         if (! $branchId) {
             return redirect()->back()->with('error', 'Please select a specific branch before processing a sale return. Operations under "All Branches" are not permitted.')->withInput();
@@ -340,12 +341,17 @@ class SaleReturnController extends Controller
                 ? 'SR-'.str_pad((int) str_replace('SR-', '', $lastReturn->return_invoice) + 1, 4, '0', STR_PAD_LEFT)
                 : 'SR-0001';
 
+            $rawWarehouse = $validated['warehouse_id'];
+            $headerWarehouseId = is_array($rawWarehouse)
+                ? (int) (collect($rawWarehouse)->filter()->first() ?? ($sale?->warehouse_id ?? 1))
+                : (int) $rawWarehouse;
+
             // Create Sale Return Header
             $return = SaleReturn::create([
                 'sale_id' => $validated['sale_id'] ?? null,
                 'return_invoice' => $nextInvoice,
                 'customer_id' => $validated['customer_id'],
-                'warehouse_id' => $validated['warehouse_id'],
+                'warehouse_id' => $headerWarehouseId,
                 'return_date' => $validated['return_date'],
                 'remarks' => $validated['remarks'] ?? null,
                 'status' => 'posted',
@@ -376,6 +382,10 @@ class SaleReturnController extends Controller
                 $boxes = floor($qty / $ppb);
                 $loosePieces = $qty % $ppb;
 
+                $rowWarehouseId = is_array($rawWarehouse)
+                    ? (int) ($rawWarehouse[$idx] ?? $headerWarehouseId)
+                    : $headerWarehouseId;
+
                 // Create Return Item
                 SaleReturnItem::create([
                     'sale_return_id' => $return->id,
@@ -383,7 +393,7 @@ class SaleReturnController extends Controller
                       'batch_no' => $request->batch_no[$idx] ?? null,
                       'mfg_date' => $request->mfg_date[$idx] ?? null,
                       'exp_date' => $request->exp_date[$idx] ?? null,
-                    'warehouse_id' => $validated['warehouse_id'],
+                    'warehouse_id' => $rowWarehouseId,
                     'qty' => $qty,
                     'boxes' => $boxes + ($loosePieces / $ppb), // Decimal boxes
                     'loose_pieces' => $loosePieces,
@@ -394,18 +404,16 @@ class SaleReturnController extends Controller
                 ]);
 
                 // Update Stock (INCREMENT - goods coming back)
-                $stock = WarehouseStock::where('warehouse_id', $validated['warehouse_id'])
+                $stock = WarehouseStock::where('warehouse_id', $rowWarehouseId)
                     ->where('product_id', $productId)
                     ->lockForUpdate()
                     ->first();
 
                 if ($stock) {
-                    // Robust calculation
-                    $currentTotalPieces = $stock->quantity * $ppb;
-                    $newTotalPieces = $currentTotalPieces + $qty;
+                    $newTotalPieces = (float) $stock->total_pieces + $qty;
 
                     $stock->total_pieces = $newTotalPieces;
-                    $stock->quantity = $newTotalPieces / $ppb;
+                    $stock->quantity = \App\Services\StockService::piecesToDisplay($newTotalPieces, $ppb);
                     
                     if (!$stock->branch_id) {
                         $stock->branch_id = $branchId ?? 1;
@@ -415,11 +423,11 @@ class SaleReturnController extends Controller
                 } else {
                     // Create new stock entry
                     WarehouseStock::create([
-                        'warehouse_id' => $validated['warehouse_id'],
+                        'warehouse_id' => $rowWarehouseId,
                         'branch_id' => $branchId ?? 1,
                         'product_id' => $productId,
                         'total_pieces' => $qty,
-                        'quantity' => $qty / $ppb,
+                        'quantity' => \App\Services\StockService::piecesToDisplay($qty, $ppb),
                         'price' => 0,
                     ]);
                 }

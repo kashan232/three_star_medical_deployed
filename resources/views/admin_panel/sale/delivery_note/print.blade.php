@@ -94,12 +94,12 @@ table.t tbody td.r{text-align:right;}
 .page-footer{display:flex;justify-content:space-between;font-size:9px;color:#444;border-top:0.5px solid #aaa;margin-top:14px;padding-top:4px;}
 
 .no-print{user-select:none;}
-body.hide-dc-date #dc-date-container{display:none!important;}
+body.hide-dc-date #dc-date-container, body.hide-dc-date #ord-date-container{display:none!important;}
 
 @media print{
   html, body{background:#fff;margin:0;padding:0;height:100%;}
   .action-bar, .no-print{display:none!important;}
-  body.hide-dc-date #dc-date-container{display:none!important;}
+  body.hide-dc-date #dc-date-container, body.hide-dc-date #ord-date-container{display:none!important;}
   .a4{
     box-shadow:none;
     margin:0;
@@ -147,7 +147,8 @@ body.hide-dc-date #dc-date-container{display:none!important;}
       <img src="{{ $logoSrc }}" alt="Three Stars Medical Supplies">
     </div>
     <div class="co-info">
-      <strong>THREE STARS MEDICAL SUPPLIES :</strong> {{ $dc->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore..' }}<br>
+      <strong>THREE STARS MEDICAL SUPPLIES</strong><br>
+      {{ $dc->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore..' }}<br>
       <strong>Phone :</strong> {{ $dc->branch->number ?? '042-37353433' }}<br>
       <strong>WhatsApp # :</strong> 0300-4811178
     </div>
@@ -185,14 +186,28 @@ body.hide-dc-date #dc-date-container{display:none!important;}
           <span>OFF</span>
         </label>
       </div>
+      <div style="display:inline-flex;align-items:center;gap:8px;background:#f1f5f9;border:1px solid #cbd5e1;padding:2px 10px;border-radius:12px;font-size:10.5px;user-select:none;margin-left:10px;">
+        <span style="font-weight:bold;color:#334155;">Lot &amp; Expiry:</span>
+        <label style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;margin:0;font-weight:bold;color:#16a34a;">
+          <input type="radio" name="doc_lot_exp_toggle" id="lotExpRadioOn" value="on" checked style="cursor:pointer;">
+          <span>ON</span>
+        </label>
+        <label style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;margin:0;font-weight:bold;color:#dc2626;">
+          <input type="radio" name="doc_lot_exp_toggle" id="lotExpRadioOff" value="off" style="cursor:pointer;">
+          <span>OFF</span>
+        </label>
+      </div>
     </div>
     <div style="display:flex;">
       <span style="min-width:260px;"><strong>DC #</strong> &nbsp;{{ $dc->dc_no }}</span>
       <span id="dc-date-container"><strong>Dated :</strong> &nbsp;{{ \Carbon\Carbon::parse($dc->delivery_date)->format('d/m/Y') }}</span>
     </div>
     <div style="display:flex;">
-      <span style="min-width:260px;"><strong>ORD #</strong> &nbsp;{{ $dc->sale->invoice_no ?? 'N/A' }}</span>
-      <span><strong>Dated :</strong> &nbsp;{{ $dc->sale ? \Carbon\Carbon::parse($dc->sale->created_at)->format('d/m/Y') : 'N/A' }}</span>
+      <span style="min-width:260px;"><strong>ORD #</strong> &nbsp;{{ $dc->sale ? ($dc->sale->reference ?: ($dc->sale->sale_order_no ?: ($dc->sale->invoice_no ?? 'N/A'))) : 'N/A' }}</span>
+      <span id="ord-date-container"><strong>Dated :</strong> &nbsp;{{ $dc->sale ? \Carbon\Carbon::parse($dc->sale->sale_date ?? $dc->sale->created_at)->format('d/m/Y') : 'N/A' }}</span>
+    </div>
+    <div style="display:flex;">
+      <span style="min-width:260px;"><strong>Sale Inv #</strong> &nbsp;{{ $dc->sale && !empty($dc->sale->invoice_no) ? $dc->sale->invoice_no : 'Pending' }}</span>
     </div>
   </div>
 
@@ -217,10 +232,10 @@ body.hide-dc-date #dc-date-container{display:none!important;}
         @endif
         <th style="width:52px;">Pack</th>
         @if($showLot)
-        <th style="width:76px;">Lot #</th>
+        <th class="dc-lot-exp-col" style="width:76px;">Lot #</th>
         @endif
         @if($showExpiry)
-        <th style="width:74px;">Expiry Date</th>
+        <th class="dc-lot-exp-col" style="width:74px;">Expiry Date</th>
         @endif
         <th class="r" style="width:44px;">Qty</th>
       </tr>
@@ -242,13 +257,13 @@ body.hide-dc-date #dc-date-container{display:none!important;}
           $itemLot = trim((string)($item->lot_number ?? ''));
           $isEmptyLot = empty($itemLot) || in_array(strtoupper($itemLot), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-']);
         @endphp
-        <td>{{ $isEmptyLot ? '' : $itemLot }}</td>
+        <td class="dc-lot-exp-col">{{ $isEmptyLot ? '' : $itemLot }}</td>
         @endif
         @if($showExpiry)
         @php
           $isEmptyExp = empty($item->exp_date) || \Carbon\Carbon::parse($item->exp_date)->year >= 2090;
         @endphp
-        <td>{{ $isEmptyExp ? '' : \Carbon\Carbon::parse($item->exp_date)->format('d/m/Y') }}</td>
+        <td class="dc-lot-exp-col">{{ $isEmptyExp ? '' : \Carbon\Carbon::parse($item->exp_date)->format('d/m/Y') }}</td>
         @endif
         <td class="r">{{ number_format($item->total_pieces, 2) }}</td>
       </tr>
@@ -258,7 +273,7 @@ body.hide-dc-date #dc-date-container{display:none!important;}
 
   <!-- REMARKS -->
   <div class="remarks-net">
-    <span><strong>Remarks :</strong> {{ $dc->remarks ?? '' }}</span>
+    <span><strong>Remarks :</strong> {{ $dc->note ?? $dc->remarks ?? '' }}</span>
   </div>
 
   <!-- SIGNATURE ROW -->
@@ -359,6 +374,26 @@ function initRadio(onId, offId) {
 
 initRadio('docDateRadioOn', 'docDateRadioOff');
 initRadio('barDateRadioOn', 'barDateRadioOff');
+
+function setLotExpVisibility(show) {
+  document.querySelectorAll('.dc-lot-exp-col').forEach(function(el) {
+    el.style.display = show ? '' : 'none';
+  });
+  const rOn = document.getElementById('lotExpRadioOn');
+  const rOff = document.getElementById('lotExpRadioOff');
+  if (rOn) rOn.checked = show;
+  if (rOff) rOff.checked = !show;
+}
+
+(function() {
+  const rOn = document.getElementById('lotExpRadioOn');
+  const rOff = document.getElementById('lotExpRadioOff');
+  if (!rOn || !rOff) return;
+  rOn.addEventListener('mousedown', function() { this.dataset.wasChecked = this.checked ? 'true' : 'false'; });
+  rOff.addEventListener('mousedown', function() { this.dataset.wasChecked = this.checked ? 'true' : 'false'; });
+  rOn.addEventListener('click', function() { setLotExpVisibility(this.dataset.wasChecked !== 'true'); });
+  rOff.addEventListener('click', function() { setLotExpVisibility(this.dataset.wasChecked === 'true'); });
+})();
 
 async function downloadPDF(){
   const {jsPDF}=window.jspdf;
