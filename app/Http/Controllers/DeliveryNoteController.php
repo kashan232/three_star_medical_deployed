@@ -334,11 +334,13 @@ class DeliveryNoteController extends Controller
                     if ($siId) SaleItem::where('id', $siId)->increment('delivered_qty', $pieces);
                 }
 
+                $linkedSaleId = $request->filled('sale_id') ? (int) $request->sale_id : $dcNote->sale_id;
                 $dcNote->update([
+                    'sale_id'        => $linkedSaleId,
                     'delivery_date'  => $request->delivery_date ?? $dcNote->delivery_date, 
                     'note'           => $request->note,
                     'is_sample'      => $isSample ? 1 : 0,
-                    'delivery_type'  => $deliveryType,
+                    'delivery_type'  => ($linkedSaleId && $deliveryType === 'advance') ? 'standard' : $deliveryType,
                     'enable_hs_code' => $request->boolean('enable_hs_code') ? 1 : 0,
                     'subtotal'       => $subtotal, 'net_amount' => $subtotal,
                 ]);
