@@ -203,7 +203,7 @@ body.hide-dc-date #dc-date-container, body.hide-dc-date #ord-date-container{disp
       <span id="dc-date-container"><strong>Dated :</strong> &nbsp;{{ \Carbon\Carbon::parse($dc->delivery_date)->format('d/m/Y') }}</span>
     </div>
     <div style="display:flex;">
-      <span style="min-width:260px;"><strong>ORD #</strong> &nbsp;{{ $dc->sale ? ($dc->sale->reference ?: ($dc->sale->sale_order_no ?: ($dc->sale->invoice_no ?? 'N/A'))) : 'N/A' }}</span>
+      <span style="min-width:260px;"><strong>ORD #</strong> &nbsp;{{ $dc->sale ? ($dc->sale->order_no ?: ($dc->sale->reference ?: ($dc->sale->sale_order_no ?: ($dc->sale->invoice_no ?? 'N/A')))) : 'N/A' }}</span>
       <span id="ord-date-container"><strong>Dated :</strong> &nbsp;{{ $dc->sale ? \Carbon\Carbon::parse($dc->sale->sale_date ?? $dc->sale->created_at)->format('d/m/Y') : 'N/A' }}</span>
     </div>
     <div style="display:flex;">
