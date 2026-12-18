@@ -903,6 +903,20 @@
                             </div>
                             @endif
 
+                            @if(in_array($type, ['crv', 'brv', 'cpv', 'bpv']))
+                                <div class="mt-3 pt-3 border-top">
+                                    <div id="extraVoucherRows"></div>
+                                    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
+                                        <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3" onclick="addExtraVoucherRow()">
+                                            <i class="fas fa-plus me-1"></i> Add More Entry (Multi-Line Voucher)
+                                        </button>
+                                        <div id="multiVoucherTotalWrap" style="display:none;" class="fw-bold text-dark">
+                                            Total Voucher Amount: <span class="text-primary" id="multiVoucherTotalText">Rs. 0.00</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            @endif
+
                         </div>
                     </div>
 
@@ -1292,7 +1306,91 @@ $(document).ready(function() {
     $('#bank_account_id').on('change', function() {
         if ($('#brvPartyType').val() === 'account') onBrvPartyTypeChange('account');
     });
+
+    $('#voucherForm').on('submit', function() {
+        var $extraRows = $('#extraVoucherRows .extra-v-row');
+        if ($extraRows.length > 0) {
+            $(this).find('input.auto-row-hidden').remove();
+            var primaryTarget = $('select[name="party_id"]').val() || $('select[name="target_id"]').val() || '';
+            var primaryAmt    = $('input[name="amount"]').val() || 0;
+            var primaryNarr   = $('input[name="line_narration"]').val() || '';
+            $(this).append(
+                '<input type="hidden" class="auto-row-hidden" name="rows[0][target_id]" value="' + primaryTarget + '">' +
+                '<input type="hidden" class="auto-row-hidden" name="rows[0][amount]" value="' + primaryAmt + '">' +
+                '<input type="hidden" class="auto-row-hidden" name="rows[0][narration]" value="' + primaryNarr.replace(/"/g, '&quot;') + '">'
+            );
+        }
+    });
+
+    $(document).on('input', 'input[name="amount"], .extra-row-amount', recalcMultiVoucherTotal);
 });
+
+var _extraRowIdx = 1;
+function addExtraVoucherRow() {
+    var idx = _extraRowIdx++;
+    var html = `
+        <div class="extra-v-row border rounded-3 p-3 mb-2 bg-light position-relative">
+            <button type="button" class="btn btn-sm btn-outline-danger position-absolute top-0 end-0 m-2 py-0 px-2" onclick="$(this).closest('.extra-v-row').remove(); recalcMultiVoucherTotal();" title="Remove Row">&times;</button>
+            <div class="row g-2 align-items-end">
+                <div class="col-md-4">
+                    <label class="label-modern">Account / Party <span class="text-danger">*</span></label>
+                    <select name="rows[${idx}][target_id]" class="form-select form-select-sm extra-row-select2" style="width:100%" required>
+                        <option value="">-- Select Account / Party --</option>
+                        <optgroup label="Vendors / Suppliers">
+                            @foreach($vendors as $vItem)
+                                <option value="vendor_{{ $vItem->id }}">2-02-010-{{ str_pad($vItem->id, 5, '0', STR_PAD_LEFT) }} - {{ $vItem->name }}</option>
+                            @endforeach
+                        </optgroup>
+                        <optgroup label="Expense Accounts">
+                            @foreach($expenseAccounts as $exp)
+                                <option value="account_{{ $exp->id }}">{{ $exp->account_code ?? '5-02' }} - {{ $exp->title }}</option>
+                            @endforeach
+                        </optgroup>
+                        <optgroup label="Customers">
+                            @foreach($customers as $c)
+                                <option value="customer_{{ $c->id }}">1-02-051-{{ str_pad($c->id, 5, '0', STR_PAD_LEFT) }} - {{ $c->customer_name }}</option>
+                            @endforeach
+                        </optgroup>
+                        <optgroup label="Bank / Cash Accounts">
+                            @foreach($bankAccounts as $bAcc)
+                                <option value="account_{{ $bAcc->id }}">{{ $bAcc->account_code ?? '1-02-052' }} - {{ $bAcc->title }}</option>
+                            @endforeach
+                            @foreach($cashAccounts as $cAcc)
+                                <option value="account_{{ $cAcc->id }}">{{ $cAcc->account_code ?? '1-02-040' }} - {{ $cAcc->title }}</option>
+                            @endforeach
+                        </optgroup>
+                    </select>
+                </div>
+                <div class="col-md-3">
+                    <label class="label-modern">Amount <span class="text-danger">*</span></label>
+                    <input type="number" step="0.01" min="0.01" name="rows[${idx}][amount]" class="form-control form-control-sm extra-row-amount" placeholder="0.00" required>
+                </div>
+                <div class="col-md-5">
+                    <label class="label-modern">Line Narration</label>
+                    <input type="text" name="rows[${idx}][narration]" class="form-control form-control-sm" placeholder="Line description...">
+                </div>
+            </div>
+        </div>
+    `;
+    var $row = $(html);
+    $('#extraVoucherRows').append($row);
+    $row.find('.extra-row-select2').select2({ width: '100%', placeholder: '-- Select Account / Party --', allowClear: true });
+    recalcMultiVoucherTotal();
+}
+
+function recalcMultiVoucherTotal() {
+    var $extra = $('#extraVoucherRows .extra-v-row');
+    if ($extra.length === 0) {
+        $('#multiVoucherTotalWrap').hide();
+        return;
+    }
+    var sum = parseFloat($('input[name="amount"]').val() || 0) || 0;
+    $extra.find('.extra-row-amount').each(function() {
+        sum += parseFloat($(this).val() || 0) || 0;
+    });
+    $('#multiVoucherTotalText').text('Rs. ' + sum.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    $('#multiVoucherTotalWrap').show();
+}
 
 // ----------------------------------------------------
 // JV MULTI-PARTY DYNAMIC DATA & EVENT HANDLERS

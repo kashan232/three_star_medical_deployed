@@ -1969,7 +1969,119 @@ class VoucherController extends Controller
         try {
             DB::beginTransaction();
 
-            if ($type === 'crv') {
+            if (in_array($type, ['crv', 'brv', 'cpv', 'bpv']) && $request->has('rows') && is_array($request->rows)) {
+                $validRows = [];
+                $totalAmount = 0.0;
+                foreach ($request->rows as $r) {
+                    $rAmt = (float) ($r['amount'] ?? 0);
+                    $rTarget = (string) ($r['target_id'] ?? '');
+                    if ($rAmt > 0 && $rTarget !== '') {
+                        $validRows[] = [
+                            'target_id' => $rTarget,
+                            'amount'    => $rAmt,
+                            'narration' => $r['narration'] ?? ($request->remarks ?? ''),
+                        ];
+                        $totalAmount += $rAmt;
+                    }
+                }
+                if ($totalAmount <= 0 || empty($validRows)) {
+                    throw new \InvalidArgumentException('Please add at least one valid entry row with amount greater than zero.');
+                }
+
+                $resolveTarget = function (string $targetStr) use ($apAccountId, $arAccountId) {
+                    if (str_starts_with($targetStr, 'vendor_')) {
+                        return [$apAccountId, Vendor::class, (int) str_replace('vendor_', '', $targetStr)];
+                    } elseif (str_starts_with($targetStr, 'customer_')) {
+                        return [$arAccountId, Customer::class, (int) str_replace('customer_', '', $targetStr)];
+                    }
+                    return [(int) str_replace('account_', '', $targetStr), null, null];
+                };
+
+                // Set header party only if all rows belong to the same single party
+                $uniqueParties = collect($validRows)->map(fn($r) => $resolveTarget($r['target_id']))
+                    ->filter(fn($p) => $p[1] !== null)
+                    ->unique(fn($p) => $p[1] . '_' . $p[2]);
+                if ($uniqueParties->count() === 1) {
+                    $only = $uniqueParties->first();
+                    $headerData['party_type'] = $only[1];
+                    $headerData['party_id']   = $only[2];
+                }
+
+                $isReceipt = in_array($type, ['crv', 'brv']);
+                $isBank    = in_array($type, ['brv', 'bpv']);
+                $instrument = strtolower((string) $request->input('payment_mode', ''));
+                if ($instrument === '') {
+                    $instrument = $request->filled('cheque_no') ? 'cheque' : 'online';
+                }
+
+                if ($isBank) {
+                    $bankAccount = Account::findOrFail((int) $request->bank_account_id);
+                    $sourceAccountId = $bankAccount->id;
+                    if ($instrument === 'cheque') {
+                        $chequeNo = trim((string) $request->cheque_no);
+                        if ($chequeNo === '') {
+                            throw new \InvalidArgumentException('Cheque number is required when Payment Mode is Cheque.');
+                        }
+                        $chequeDate = $request->cheque_date ?: $headerData['date'];
+                        $headerData['cheque_no']   = $chequeNo;
+                        $headerData['cheque_date'] = $chequeDate;
+                        $clearingId = $isReceipt
+                            ? $balanceService->getChequeInHandId($branchId)
+                            : $balanceService->getChequesIssuedId($branchId);
+                        $sourceAccountId = $clearingId;
+                        $pendingChequePayload = [
+                            'cheque_no'           => $chequeNo,
+                            'type'                => $isReceipt ? \App\Models\Cheque::TYPE_RECEIVED : \App\Models\Cheque::TYPE_ISSUED,
+                            'party_type'          => $headerData['party_type'] ?? null,
+                            'party_id'            => $headerData['party_id'] ?? null,
+                            'issue_date'          => $headerData['date'],
+                            'cheque_date'         => $chequeDate,
+                            'bank_name'           => trim((string) $request->bank_name) ?: $bankAccount->title,
+                            'status'              => \App\Models\Cheque::STATUS_PENDING,
+                            'amount'              => $totalAmount,
+                            'actual_account_id'   => $bankAccount->id,
+                            'clearing_account_id' => $clearingId,
+                            'remarks'             => $request->remarks,
+                            'created_by'          => auth()->id(),
+                        ];
+                    } else {
+                        $headerData['cheque_no']   = $request->filled('cheque_no') ? trim((string) $request->cheque_no) : null;
+                        $headerData['cheque_date'] = $request->filled('cheque_no') ? ($request->cheque_date ?? $headerData['date']) : null;
+                    }
+                } else {
+                    $sourceAccountId = (int) $request->cash_account_id;
+                    if ($type === 'cpv') {
+                        $cashAccount = Account::find($sourceAccountId);
+                        if ($cashAccount && \App\Services\ChequeService::isCashAccount($cashAccount) && (float) $cashAccount->calculated_balance < $totalAmount) {
+                            $avail = number_format((float) $cashAccount->calculated_balance, 2);
+                            $reqAmt = number_format($totalAmount, 2);
+                            DB::rollBack();
+                            return back()->withInput()->with('error', "Insufficient Cash Balance! '{$cashAccount->title}' has available balance of Rs. {$avail}, but requested payment is Rs. {$reqAmt}.");
+                        }
+                    }
+                }
+
+                // Contra source line (Debit for Receipt, Credit for Payment)
+                $lines[] = [
+                    'account_id' => $sourceAccountId,
+                    'debit'      => $isReceipt ? $totalAmount : 0,
+                    'credit'     => $isReceipt ? 0 : $totalAmount,
+                    'narration'  => $request->remarks ?: (strtoupper($type) . ' Total'),
+                ];
+
+                // Individual target lines
+                foreach ($validRows as $vr) {
+                    [$accId, $pType, $pId] = $resolveTarget($vr['target_id']);
+                    $lines[] = [
+                        'account_id' => $accId,
+                        'party_type' => $pType,
+                        'party_id'   => $pId,
+                        'debit'      => $isReceipt ? 0 : $vr['amount'],
+                        'credit'     => $isReceipt ? $vr['amount'] : 0,
+                        'narration'  => $vr['narration'],
+                    ];
+                }
+            } elseif ($type === 'crv') {
                 $amount = (float) $request->amount;
                 if ($amount <= 0) {
                     throw new \InvalidArgumentException('Amount must be greater than zero.');
