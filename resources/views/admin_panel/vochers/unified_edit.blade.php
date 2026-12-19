@@ -595,7 +595,8 @@
                                         @php
                                             $itemType = 'account';
                                             $itemId = 'account_' . $detail->account_id;
-                                            $inheritsHeaderParty = !$detail->party_id && $voucher->party && (
+                                            $hasDetailParties = $voucher->details->contains(fn($d) => !empty($d->party_id));
+                                            $inheritsHeaderParty = !$hasDetailParties && !$detail->party_id && $voucher->party && (
                                                 (in_array($type, ['cpv', 'bpv', 'payment', 'expense']) && (float)$detail->debit > 0) ||
                                                 (in_array($type, ['crv', 'brv', 'receipt']) && (float)$detail->credit > 0)
                                             );

@@ -2528,8 +2528,8 @@ class VoucherController extends Controller
         $arAccountId = $balanceService->getAccountsReceivableId((int) $selectedBranchId) ?: $firstAccountId;
         $apAccountId = $balanceService->getAccountsPayableId((int) $selectedBranchId) ?: $firstAccountId;
 
-        $headerPartyType = $voucher->party_type;
-        $headerPartyId   = $voucher->party_id;
+        $headerPartyType = null;
+        $headerPartyId   = null;
 
         $lines = [];
         foreach ($request->rows as $r) {
