@@ -2663,6 +2663,7 @@ class VoucherController extends Controller
         $locationName = $voucher->location ?? ($voucher->branch->name ?? 'HEAD OFFICE');
         $vType = strtolower($voucher->voucher_type ?? 'jv');
 
+        $hasDetailParties = $voucher->details->contains(fn($d) => !empty($d->party_id));
         $rows = [];
         foreach ($voucher->details as $d) {
             $acc = $d->account;
@@ -2672,8 +2673,8 @@ class VoucherController extends Controller
             // 1. Check if this detail line has an explicit line-level party
             $lineParty = $d->party;
 
-            // 2. If line has no direct party, determine if it should inherit from the header party
-            if (!$lineParty && $voucher->party) {
+            // 2. Only inherit header party for legacy single-party vouchers that have no line-level party_id
+            if (!$hasDetailParties && !$lineParty && $voucher->party) {
                 // In CRV / BRV / Receipt: Credit side is the Customer/Party paying
                 if (in_array($vType, ['crv', 'brv', 'receipt']) && (float)$d->credit > 0) {
                     $lineParty = $voucher->party;
