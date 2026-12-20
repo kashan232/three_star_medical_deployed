@@ -609,11 +609,12 @@
                                             } else {
                                                 $acc = $detail->account;
                                                 if ($acc) {
-                                                    $headName = strtolower($acc->head?->name ?? '');
                                                     $code = $acc->account_code ?? '';
-                                                    if (str_starts_with($code, '1-02-040') || str_contains($headName, 'cash')) {
+                                                    $cashIds = $cashAccounts->pluck('id')->all();
+                                                    $bankIds = $bankAccounts->pluck('id')->all();
+                                                    if (str_starts_with($code, '1-02-040') || in_array($acc->id, $cashIds, true)) {
                                                         $itemType = 'cash';
-                                                    } elseif (str_starts_with($code, '1-02-052') || str_contains($headName, 'bank')) {
+                                                    } elseif (str_starts_with($code, '1-02-052') || in_array($acc->id, $bankIds, true)) {
                                                         $itemType = 'bank';
                                                     }
                                                 }

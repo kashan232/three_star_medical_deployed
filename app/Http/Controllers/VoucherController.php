@@ -2444,7 +2444,11 @@ class VoucherController extends Controller
             ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
             ->where(function($q) {
                 $q->where('account_code', 'like', '1-02-040%')
-                  ->orWhere('title', 'like', '%Cash%');
+                  ->orWhere(function($sub) {
+                      $sub->where('account_code', 'not like', '5-%')
+                          ->whereHas('head', fn($h) => $h->where('type', '!=', 'Expense')->where('name', 'not like', '%Expense%'))
+                          ->where('title', 'like', '%Cash%');
+                  });
             })
             ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
             ->get();
@@ -2453,7 +2457,11 @@ class VoucherController extends Controller
             ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
             ->where(function($q) {
                 $q->where('account_code', 'like', '1-02-052%')
-                  ->orWhere('title', 'like', '%Bank%');
+                  ->orWhere(function($sub) {
+                      $sub->where('account_code', 'not like', '5-%')
+                          ->whereHas('head', fn($h) => $h->where('type', '!=', 'Expense')->where('name', 'not like', '%Expense%'))
+                          ->where('title', 'like', '%Bank%');
+                  });
             })
             ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
             ->get();
