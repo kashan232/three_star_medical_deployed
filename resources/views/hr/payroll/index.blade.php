@@ -802,13 +802,15 @@
 
                 <!-- Stats Row -->
                 @php
-                    $generatedCount = \App\Models\Hr\Payroll::where('status', 'generated')->count();
-                    $reviewedCount = \App\Models\Hr\Payroll::where('status', 'reviewed')->count();
-                    $paidCount = \App\Models\Hr\Payroll::where('status', 'paid')->count();
-                    $totalNet = \App\Models\Hr\Payroll::sum('net_salary');
-                    $monthlyCount = \App\Models\Hr\Payroll::monthly()->count();
-                    $dailyCount = \App\Models\Hr\Payroll::daily()->count();
-                    $commissionCount = \App\Models\Hr\Payroll::where('payroll_type', 'commission')->count();
+                    $activeBranchId = auth()->user()?->getBranchId();
+                    $branchPayroll = fn() => \App\Models\Hr\Payroll::when($activeBranchId, fn($q) => $q->whereHas('employee', fn($eq) => $eq->branchScoped($activeBranchId)));
+                    $generatedCount = $branchPayroll()->where('status', 'generated')->count();
+                    $reviewedCount = $branchPayroll()->where('status', 'reviewed')->count();
+                    $paidCount = $branchPayroll()->where('status', 'paid')->count();
+                    $totalNet = $branchPayroll()->sum('net_salary');
+                    $monthlyCount = $branchPayroll()->monthly()->count();
+                    $dailyCount = $branchPayroll()->daily()->count();
+                    $commissionCount = $branchPayroll()->where('payroll_type', 'commission')->count();
                     $allCount = $monthlyCount + $dailyCount + $commissionCount;
                 @endphp
                 <div class="stats-row">
