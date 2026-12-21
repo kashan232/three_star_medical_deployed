@@ -79,6 +79,7 @@ class SaleController extends Controller
 
         // Fetch active employees with 'is_sale_officer' designation for commission attribution
         $employees = \App\Models\Hr\Employee::active()
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->whereHas('designation', function ($q) {
                 $q->where('is_sale_officer', 1);
             })
@@ -986,6 +987,7 @@ class SaleController extends Controller
         $accounts = app(\App\Services\BalanceService::class)->getPaymentAccounts();
         
         $employees = \App\Models\Hr\Employee::active()
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->whereHas('designation', function ($q) {
                 $q->where('is_sale_officer', 1);
             })

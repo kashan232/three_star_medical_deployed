@@ -371,12 +371,7 @@ class Employee extends Model
         }
 
         if ($branchId !== null) {
-            return $query->where(function ($q) use ($branchId) {
-                $q->where('hr_employees.branch_id', $branchId)
-                  ->orWhereHas('user', function ($uq) use ($branchId) {
-                      $uq->where('branch_id', $branchId);
-                  });
-            });
+            return $query->where('hr_employees.branch_id', $branchId);
         }
 
         return $query;

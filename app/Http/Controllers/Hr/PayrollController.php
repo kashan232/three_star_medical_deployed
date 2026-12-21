@@ -1995,21 +1995,28 @@ class PayrollController extends Controller
     public function myCommission(Request $request)
     {
         $user = auth()->user();
+        $branchId = $user?->getBranchId();
         
         // Find employee associated with logged in user or selected filter
         $employee = null;
         if ($request->filled('employee_id') && ($user->isSuperAdmin() || $user->can('hr.payroll.view'))) {
-            $employee = Employee::find($request->employee_id);
+            $employee = Employee::when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->find($request->employee_id);
         }
 
         if (!$employee) {
-            $employee = Employee::where('user_id', $user->id)
-                ->orWhere('email', $user->email)
+            $employee = Employee::where(function($q) use ($user) {
+                    $q->where('user_id', $user->id)
+                      ->orWhere('email', $user->email);
+                })
+                ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
                 ->first();
         }
 
         if (!$employee && ($user->isSuperAdmin() || $user->can('hr.payroll.view'))) {
-            $employee = Employee::active()->first();
+            $employee = Employee::active()
+                ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->first();
         }
 
         if (!$employee) {
@@ -2023,13 +2030,17 @@ class PayrollController extends Controller
                     'total_commission_paid' => 0,
                     'total_commission_pending' => 0,
                 ],
-                'employees' => Employee::active()->orderBy('first_name')->get(),
+                'employees' => Employee::active()
+                    ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                    ->orderBy('first_name')
+                    ->get(),
             ]);
         }
 
-        // Fetch all sales for this employee
+        // Fetch all sales for this employee (strictly scoped to active branch if set)
         $salesRaw = \App\Models\Sale::with(['customer_relation', 'payments'])
             ->where('employee_id', $employee->id)
+            ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
             ->latest()
             ->get();
 
@@ -2105,7 +2116,10 @@ class PayrollController extends Controller
         }
 
         $allEmployees = (auth()->user()->isSuperAdmin() || auth()->user()->can('hr.payroll.view'))
-            ? Employee::active()->orderBy('first_name')->get()
+            ? Employee::active()
+                ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                ->orderBy('first_name')
+                ->get()
             : collect();
 
         return view('hr.payroll.my-commission', [
