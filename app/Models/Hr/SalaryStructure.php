@@ -12,6 +12,7 @@ class SalaryStructure extends Model
     protected $table = 'hr_salary_structures';
 
     protected $fillable = [
+        'branch_id',
         'name',
         'parent_structure_id',
         'employee_id',

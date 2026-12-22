@@ -28,6 +28,7 @@ class SalaryStructureController extends Controller
         // Show only Templates (no parent, no specific employee)
         $structures = SalaryStructure::whereNull('parent_structure_id')
             ->whereNull('employee_id')
+            ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->withCount(['assignedEmployees as assigned_count' => function ($query) use ($branchId) {
                 $query->when($branchId, function ($q) use ($branchId) {
                     $q->whereHas('employee', fn ($eq) => $eq->branchScoped($branchId));
@@ -135,6 +136,7 @@ class SalaryStructureController extends Controller
 
         // Create standalone salary structure (no employee_id)
         SalaryStructure::create([
+            'branch_id' => auth()->user()?->getBranchId() ?? 1,
             'name' => $request->name,
             'employee_id' => null, // Standalone structure
             'salary_type' => $request->salary_type,

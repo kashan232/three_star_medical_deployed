@@ -58,41 +58,46 @@ class DeliveryNote extends Model
     public static function generateDcNo(?int $saleId, ?int $branchId = null): string
     {
         if ($saleId === null) {
-            $latest = self::where('dc_no', 'like', '0-%')->orderBy('id', 'desc')->first();
-            $num = 1;
-            if ($latest && preg_match('/^0-(\d+)$/', $latest->dc_no, $matches)) {
-                $num = (int)$matches[1] + 1;
-            }
-            return '0-' . str_pad($num, 2, '0', STR_PAD_LEFT);
+            $maxNum = (int) (self::where('dc_no', 'REGEXP', '^0-[0-9]+$')
+                ->selectRaw('MAX(CAST(SUBSTRING(dc_no, 3) AS UNSIGNED)) as max_num')
+                ->value('max_num') ?? 0);
+
+            $num = $maxNum + 1;
+            do {
+                $candidate = '0-' . str_pad($num, 2, '0', STR_PAD_LEFT);
+                $num++;
+            } while (self::where('dc_no', $candidate)->exists());
+
+            return $candidate;
         }
 
-        // 1. Find the sequential rank of this sale_id among all sales that have DCs
-        //    (ordered by the earliest DC id for each sale_id).
-        $saleRank = DB::table('delivery_notes')
-            ->whereNotNull('sale_id')
-            ->select('sale_id')
-            ->groupBy('sale_id')
-            ->orderBy(DB::raw('MIN(id)'))
-            ->pluck('sale_id')
-            ->search($saleId);      // returns 0-based index or false
+        // 1. Reuse existing non-zero prefix for this sale_id if one already exists
+        $salePrefix = self::where('sale_id', $saleId)
+            ->where('dc_no', 'REGEXP', '^[1-9][0-9]*-[0-9]+$')
+            ->orderBy('id', 'asc')
+            ->value('dc_no');
 
-        if ($saleRank === false) {
-            // This sale_id has NO existing DCs yet → it will be the NEXT new sale
-            $saleRank = DB::table('delivery_notes')
-                ->whereNotNull('sale_id')
-                ->distinct()
-                ->count('sale_id');  // count of distinct sales already in the table
+        if ($salePrefix && preg_match('/^([1-9][0-9]*)-/', $salePrefix, $m)) {
+            $saleSeq = (int) $m[1];
+        } else {
+            // Otherwise take MAX existing non-zero prefix + 1 so rank shifts never collide
+            $maxPrefix = (int) (self::where('dc_no', 'REGEXP', '^[1-9][0-9]*-[0-9]+$')
+                ->selectRaw("MAX(CAST(SUBSTRING_INDEX(dc_no, '-', 1) AS UNSIGNED)) as max_prefix")
+                ->value('max_prefix') ?? 0);
+            $saleSeq = $maxPrefix + 1;
         }
 
-        $saleSeq = $saleRank + 1;   // 1-based
+        // 2. Find highest sequence number already used for this prefix and guarantee uniqueness
+        $maxDc = (int) (self::where('dc_no', 'REGEXP', '^' . $saleSeq . '-[0-9]+$')
+            ->selectRaw("MAX(CAST(SUBSTRING_INDEX(dc_no, '-', -1) AS UNSIGNED)) as max_seq")
+            ->value('max_seq') ?? 0);
 
-        // 2. Count existing DCs for this specific sale_id
-        $dcCount = self::where('sale_id', $saleId)->count();
+        $nextDc = $maxDc + 1;
+        do {
+            $candidate = $saleSeq . '-' . str_pad($nextDc, 2, '0', STR_PAD_LEFT);
+            $nextDc++;
+        } while (self::where('dc_no', $candidate)->exists());
 
-        $nextDc = $dcCount + 1;     // next sequence for this sale
-
-        // Format: {saleSeq}-{dcCount padded to 2}
-        // e.g. saleSeq=1, dc=1 → "1-01"  |  saleSeq=2, dc=1 → "2-01"  |  1-02, 3-01 etc.
-        return $saleSeq . '-' . str_pad($nextDc, 2, '0', STR_PAD_LEFT);
+        return $candidate;
     }
 }
