@@ -496,6 +496,8 @@ Route::middleware('auth')->group(function () {
     Route::get('report/vendor-ledger/export/pdf', [ReportingController::class, 'exportVendorLedgerPdf'])->middleware('permission:customer.ledger.view')->name('report.vendor.ledger.export.pdf');
 
     Route::get('reports/onhand', [ReportingController::class, 'onhand'])->middleware('permission:inventory.onhand.view')->name('reports.onhand');
+    Route::get('reports/onhand/export/excel', [ReportingController::class, 'exportOnhandExcel'])->middleware('permission:inventory.onhand.view')->name('reports.onhand.export.excel');
+    Route::get('reports/onhand/export/pdf', [ReportingController::class, 'exportOnhandPdf'])->middleware('permission:inventory.onhand.view')->name('reports.onhand.export.pdf');
     Route::get('report/warehouse', [ReportingController::class, 'warehouse_report'])->middleware('permission:warehouse.stock.view')->name('report.warehouse');
     Route::post('report/warehouse/fetch', [ReportingController::class, 'fetchWarehouseReport'])->middleware('permission:warehouse.stock.view')->name('report.warehouse.fetch');
     Route::get('report/warehouse/export/excel', [ReportingController::class, 'exportWarehouseExcel'])->middleware('permission:warehouse.stock.view')->name('report.warehouse.export.excel');

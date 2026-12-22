@@ -2568,15 +2568,22 @@ class ReportingController extends Controller
         //    4a. Purchase Expensive (extra_cost field on purchases)
         //    4b. Manual expense vouchers
         // ══════════════════════════════════════════════════════════════════
-        $purchaseExpenses = (float) DB::table('purchases')
+        $purchaseExpensesQry = DB::table('purchases')
             ->whereBetween('purchase_date', [$start, $end])
-            ->where('status_purchase', 'post')
-            ->sum('extra_cost');
+            ->where('status_purchase', 'post');
+        if ($branchId) {
+            $purchaseExpensesQry->where('branch_id', $branchId);
+        }
+        $purchaseExpenses = (float) $purchaseExpensesQry->sum('extra_cost');
 
-        $otherExpenses = (float) DB::table('expense_vouchers')
+        $hasBranchOnExpenseVouchers = \Illuminate\Support\Facades\Schema::hasColumn('expense_vouchers', 'branch_id');
+        $otherExpensesQry = DB::table('expense_vouchers')
             ->whereBetween(DB::raw('DATE(entry_date)'), [$start, $end])
-            ->whereRaw("remarks NOT LIKE '%Auto: Purchase Expensive%'")
-            ->sum('total_amount');
+            ->whereRaw("remarks NOT LIKE '%Auto: Purchase Expensive%'");
+        if ($branchId && $hasBranchOnExpenseVouchers) {
+            $otherExpensesQry->where('branch_id', $branchId);
+        }
+        $otherExpenses = (float) $otherExpensesQry->sum('total_amount');
 
         $totalOperatingExpenses = $purchaseExpenses + $otherExpenses;
 
@@ -2620,7 +2627,7 @@ class ReportingController extends Controller
         // Expense voucher breakdown
         $expenseBreakdownQry = DB::table('expense_vouchers')
             ->whereBetween(DB::raw('DATE(entry_date)'), [$start, $end]);
-        if ($branchId) {
+        if ($branchId && $hasBranchOnExpenseVouchers) {
             $expenseBreakdownQry->where('branch_id', $branchId);
         }
         $expenseBreakdown = $expenseBreakdownQry->selectRaw('remarks, entry_date, total_amount, evid')
@@ -2896,10 +2903,10 @@ class ReportingController extends Controller
                 $summary['period_sales_value'] += ($salRow ? (float)$salRow->total_amount : 0);
             }
 
-            return response()->json([
+            return [
                 'data' => collect($rows)->sortBy('item_name')->values()->all(),
                 'summary' => $summary
-            ]);
+            ];
         } catch (\Exception $e) {
             return ['error' => $e->getMessage()];
         }
