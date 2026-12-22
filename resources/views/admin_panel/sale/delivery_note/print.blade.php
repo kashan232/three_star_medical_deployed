@@ -94,12 +94,12 @@ table.t tbody td.r{text-align:right;}
 .page-footer{display:flex;justify-content:space-between;font-size:9px;color:#444;border-top:0.5px solid #aaa;margin-top:14px;padding-top:4px;}
 
 .no-print{user-select:none;}
-body.hide-dc-date #dc-date-container, body.hide-dc-date #ord-date-container{display:none!important;}
+body.hide-dc-date #dc-date-container{display:none!important;}
 
 @media print{
   html, body{background:#fff;margin:0;padding:0;height:100%;}
   .action-bar, .no-print{display:none!important;}
-  body.hide-dc-date #dc-date-container, body.hide-dc-date #ord-date-container{display:none!important;}
+  body.hide-dc-date #dc-date-container{display:none!important;}
   .a4{
     box-shadow:none;
     margin:0;
