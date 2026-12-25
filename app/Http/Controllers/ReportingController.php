@@ -466,33 +466,62 @@ class ReportingController extends Controller
                 ->select('purchase_items.product_id', DB::raw("SUM($purExpr) as qty"))
                 ->groupBy('purchase_items.product_id')->pluck('qty', 'product_id');
 
-            // 3c. Direct Sales without active DCs
-            $saleExpr = "COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * GREATEST(1, COALESCE(products.pieces_per_box, 1)))";
-            $saleQuery = DB::table('sale_items')
+            // 3c. Direct Sales (including direct additions on DC-backed posted SINs, net of DC-covered quantities)
+            $ppbExpr = "GREATEST(1, COALESCE(products.pieces_per_box, 1))";
+            $saleAggRows = DB::table('sale_items')
                 ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                 ->join('products', 'products.id', '=', 'sale_items.product_id')
                 ->whereIn('sale_items.product_id', $productIds)
-                ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
-                ->whereNotExists(function ($q) {
-                    $q->select(DB::raw(1))
-                        ->from('delivery_notes')
-                        ->whereColumn('delivery_notes.sale_id', 'sales.id')
-                        ->where('delivery_notes.status', '!=', 'cancelled');
-                })
+                ->whereIn('sales.sale_status', ['posted', 'post'])
                 ->when($branchId, fn($q) => $q->where('sales.branch_id', $branchId))
-                ->when($warehouseId, fn($q) => $q->where('sale_items.warehouse_id', $warehouseId));
+                ->when($warehouseId, fn($q) => $q->where('sale_items.warehouse_id', $warehouseId))
+                ->select(
+                    'sales.id as sale_id',
+                    'sales.sale_date',
+                    'sale_items.product_id',
+                    DB::raw("SUM(COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * $ppbExpr)) as sale_qty")
+                )
+                ->groupBy('sales.id', 'sales.sale_date', 'sale_items.product_id')
+                ->get();
 
-            $saleBeforeMap = $startDate
-                ? (clone $saleQuery)->where('sales.sale_date', '<', $startDate)
-                    ->select('sale_items.product_id', DB::raw("SUM($saleExpr) as qty"))
-                    ->groupBy('sale_items.product_id')->pluck('qty', 'product_id')
-                : collect();
+            $saleIdsWithItems = $saleAggRows->pluck('sale_id')->unique()->values()->all();
+            $dcOnSaleMap = empty($saleIdsWithItems)
+                ? collect()
+                : DB::table('delivery_note_items')
+                    ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
+                    ->join('products', 'products.id', '=', 'delivery_note_items.product_id')
+                    ->whereIn('delivery_notes.sale_id', $saleIdsWithItems)
+                    ->whereIn('delivery_note_items.product_id', $productIds)
+                    ->where('delivery_notes.status', '!=', 'cancelled')
+                    ->when($branchId, fn($q) => $q->where('delivery_notes.branch_id', $branchId))
+                    ->when($warehouseId, fn($q) => $q->where('delivery_note_items.warehouse_id', $warehouseId))
+                    ->select(
+                        'delivery_notes.sale_id',
+                        'delivery_note_items.product_id',
+                        DB::raw("SUM(COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * $ppbExpr)) as dc_qty")
+                    )
+                    ->groupBy('delivery_notes.sale_id', 'delivery_note_items.product_id')
+                    ->get()
+                    ->keyBy(fn($r) => $r->sale_id . '_' . $r->product_id);
 
-            $salePeriodMap = (clone $saleQuery)
-                ->when($startDate, fn($q) => $q->where('sales.sale_date', '>=', $startDate))
-                ->when($endDate, fn($q) => $q->where('sales.sale_date', '<=', $endDate))
-                ->select('sale_items.product_id', DB::raw("SUM($saleExpr) as qty"))
-                ->groupBy('sale_items.product_id')->pluck('qty', 'product_id');
+            $saleBeforeArr = [];
+            $salePeriodArr = [];
+            foreach ($saleAggRows as $sRow) {
+                $dcKey = $sRow->sale_id . '_' . $sRow->product_id;
+                $dcCovered = isset($dcOnSaleMap[$dcKey]) ? (float) $dcOnSaleMap[$dcKey]->dc_qty : 0.0;
+                $directQty = max(0.0, (float) $sRow->sale_qty - $dcCovered);
+                if ($directQty <= 0.0001) {
+                    continue;
+                }
+                $sDate = (string) ($sRow->sale_date ?? '');
+                if ($startDate && $sDate < $startDate) {
+                    $saleBeforeArr[$sRow->product_id] = ($saleBeforeArr[$sRow->product_id] ?? 0.0) + $directQty;
+                } elseif ((!$startDate || $sDate >= $startDate) && (!$endDate || $sDate <= $endDate)) {
+                    $salePeriodArr[$sRow->product_id] = ($salePeriodArr[$sRow->product_id] ?? 0.0) + $directQty;
+                }
+            }
+            $saleBeforeMap = collect($saleBeforeArr);
+            $salePeriodMap = collect($salePeriodArr);
 
             // 3d. Delivery Notes (DCs)
             $dcExpr = "COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * GREATEST(1, COALESCE(products.pieces_per_box, 1)))";
@@ -4610,20 +4639,44 @@ class ReportingController extends Controller
                     )")
                 );
 
+                $ppbForProd = max(1, (int) $p->pieces_per_box);
                 $saleBeforeQ = DB::table('sale_items')
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                     ->where('sale_items.product_id', $pId)
-                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
-                    ->whereNotExists(function ($query) {
-                        $query->select(DB::raw(1))
-                            ->from('delivery_notes')
-                            ->whereColumn('delivery_notes.sale_id', 'sales.id')
-                            ->where('delivery_notes.status', '!=', 'cancelled');
-                    });
+                    ->whereIn('sales.sale_status', ['posted', 'post']);
                 if ($branchId)    $saleBeforeQ->where('sales.branch_id', $branchId);
                 if ($warehouseId) $saleBeforeQ->where('sale_items.warehouse_id', $warehouseId);
                 if ($startDate)   $saleBeforeQ->where('sales.sale_date', '<', $startDate);
-                $soldBefore = (float)$saleBeforeQ->sum(DB::raw("COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * " . (int)$p->pieces_per_box . ")"));
+
+                $saleBeforeRows = $saleBeforeQ
+                    ->select(
+                        'sales.id as sale_id',
+                        DB::raw("SUM(COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * {$ppbForProd})) as sale_qty")
+                    )
+                    ->groupBy('sales.id')
+                    ->get();
+
+                $soldBefore = 0.0;
+                if ($saleBeforeRows->isNotEmpty()) {
+                    $beforeSaleIds = $saleBeforeRows->pluck('sale_id')->all();
+                    $dcForBeforeSales = DB::table('delivery_note_items')
+                        ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
+                        ->whereIn('delivery_notes.sale_id', $beforeSaleIds)
+                        ->where('delivery_note_items.product_id', $pId)
+                        ->where('delivery_notes.status', '!=', 'cancelled')
+                        ->when($branchId, fn($q) => $q->where('delivery_notes.branch_id', $branchId))
+                        ->when($warehouseId, fn($q) => $q->where('delivery_note_items.warehouse_id', $warehouseId))
+                        ->select(
+                            'delivery_notes.sale_id',
+                            DB::raw("SUM(COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * {$ppbForProd})) as dc_qty")
+                        )
+                        ->groupBy('delivery_notes.sale_id')
+                        ->pluck('dc_qty', 'sale_id');
+
+                    foreach ($saleBeforeRows as $sbr) {
+                        $soldBefore += max(0.0, (float) $sbr->sale_qty - (float) ($dcForBeforeSales[$sbr->sale_id] ?? 0));
+                    }
+                }
 
                 $dcBeforeQ = DB::table('delivery_note_items')
                     ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
@@ -4765,51 +4818,126 @@ class ReportingController extends Controller
                     ];
                 }
 
-                // ── Sales ──
+                // ── Sales (Direct SINs + direct additions on edited DC-backed SINs) ──
                 $saleQ = DB::table('sale_items')
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                     ->leftJoin('customers', 'customers.id', '=', 'sales.customer_id')
                     ->leftJoin('warehouses', 'warehouses.id', '=', 'sale_items.warehouse_id')
                     ->where('sale_items.product_id', $pId)
-                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
-                    ->whereNotExists(function ($query) {
-                        $query->select(DB::raw(1))
-                            ->from('delivery_notes')
-                            ->whereColumn('delivery_notes.sale_id', 'sales.id')
-                            ->where('delivery_notes.status', '!=', 'cancelled');
-                    })
+                    ->whereIn('sales.sale_status', ['posted', 'post'])
                     ->select(
+                        'sales.id as sale_id',
+                        'sale_items.id as sale_item_id',
                         'sales.sale_date as date',
                         'sales.created_at',
+                        'sale_items.created_at as item_created_at',
                         DB::raw('COALESCE(NULLIF(sales.invoice_no, ""), CONCAT("SO-", LPAD(sales.id, 4, "0"))) as ref'),
                         DB::raw('COALESCE(customers.customer_name, "Walk-in") as party'),
                         DB::raw('COALESCE(warehouses.warehouse_name, "MAIN STORE") as warehouse_name'),
-                        DB::raw("COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * " . (int)$p->pieces_per_box . ") as qty"),
+                        DB::raw("COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * {$ppbForProd}) as qty"),
                         'sale_items.price',
                         'sale_items.total'
-                    );
+                    )
+                    ->orderBy('sales.id', 'asc')
+                    ->orderBy('sale_items.id', 'asc');
                 if ($branchId)    $saleQ->where('sales.branch_id', $branchId);
                 if ($warehouseId) $saleQ->where('sale_items.warehouse_id', $warehouseId);
                 if ($startDate)   $saleQ->where('sales.sale_date', '>=', $startDate);
                 if ($endDate)     $saleQ->where('sales.sale_date', '<=', $endDate);
-                foreach ($saleQ->get() as $r) {
-                    $dtStr = $r->created_at ? date('Y-m-d H:i:s', strtotime($r->created_at)) : ($r->date . ' 12:00:00');
-                    $pRows[] = [
-                        'sort_key'    => $dtStr . '_2',
-                        'type'        => 'sale',
-                        'date'        => $dtStr,
-                        'description' => "({$r->ref} , {$r->party} , {$r->warehouse_name})",
-                        'ref'         => $r->ref,
-                        'qty_in'      => null,
-                        'qty_out'     => (float)$r->qty,
-                        'rate'        => (float)$r->price,
-                        'sale_price'  => (float)$r->price,
-                        'cost_price'  => null,
-                        'balance'     => null,
-                        'product_id'  => $pId,
-                        'item_code'   => $p->item_code,
-                        'item_name'   => $p->item_name,
-                    ];
+
+                $periodSaleRows = $saleQ->get();
+                if ($periodSaleRows->isNotEmpty()) {
+                    $periodSaleIds = $periodSaleRows->pluck('sale_id')->unique()->values()->all();
+                    $dcItemsForSales = DB::table('delivery_note_items')
+                        ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
+                        ->whereIn('delivery_notes.sale_id', $periodSaleIds)
+                        ->where('delivery_note_items.product_id', $pId)
+                        ->where('delivery_notes.status', '!=', 'cancelled')
+                        ->when($branchId, fn($q) => $q->where('delivery_notes.branch_id', $branchId))
+                        ->when($warehouseId, fn($q) => $q->where('delivery_note_items.warehouse_id', $warehouseId))
+                        ->select(
+                            'delivery_notes.sale_id',
+                            'delivery_note_items.sale_item_id',
+                            DB::raw("COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * {$ppbForProd}) as dc_qty")
+                        )
+                        ->get()
+                        ->groupBy('sale_id');
+
+                    foreach ($periodSaleRows->groupBy('sale_id') as $sId => $sItems) {
+                        $saleDcList = $dcItemsForSales->get($sId, collect());
+                        $totalDcCovered = (float) $saleDcList->sum('dc_qty');
+                        $totalSaleOnInvoice = (float) $sItems->sum('qty');
+
+                        // If DCs cover 100% of this product on this invoice, DC rows already display it
+                        if ($totalDcCovered > 0 && $totalSaleOnInvoice <= $totalDcCovered + 0.0001) {
+                            continue;
+                        }
+
+                        // Compute per-line direct (non-DC) quantity
+                        $absorbedBySi = [];
+                        $remDcToAbsorb = $totalDcCovered;
+                        if ($remDcToAbsorb > 0) {
+                            $dcBySiId = $saleDcList->whereNotNull('sale_item_id')->groupBy('sale_item_id');
+                            foreach ($sItems as $sr) {
+                                if ($remDcToAbsorb <= 0) break;
+                                $linkedDcQty = (float) $dcBySiId->get($sr->sale_item_id, collect())->sum('dc_qty');
+                                if ($linkedDcQty > 0) {
+                                    $take = min((float) $sr->qty, $linkedDcQty, $remDcToAbsorb);
+                                    $absorbedBySi[$sr->sale_item_id] = $take;
+                                    $remDcToAbsorb -= $take;
+                                }
+                            }
+                            foreach ($sItems as $sr) {
+                                if ($remDcToAbsorb <= 0) break;
+                                $already = $absorbedBySi[$sr->sale_item_id] ?? 0.0;
+                                $cap = max(0.0, (float) $sr->qty - $already);
+                                if ($cap > 0) {
+                                    $take = min($cap, $remDcToAbsorb);
+                                    $absorbedBySi[$sr->sale_item_id] = $already + $take;
+                                    $remDcToAbsorb -= $take;
+                                }
+                            }
+                        }
+
+                        foreach ($sItems as $r) {
+                            $directQty = max(0.0, (float) $r->qty - ($absorbedBySi[$r->sale_item_id] ?? 0.0));
+                            if ($directQty <= 0.0001) {
+                                continue;
+                            }
+
+                            $saleDatePart = $r->date ? substr((string) $r->date, 0, 10) : null;
+                            $itemCreated  = $r->item_created_at ? date('Y-m-d H:i:s', strtotime($r->item_created_at)) : null;
+                            $saleCreated  = $r->created_at ? date('Y-m-d H:i:s', strtotime($r->created_at)) : null;
+
+                            if ($itemCreated && $saleDatePart && substr($itemCreated, 0, 10) === $saleDatePart) {
+                                $dtStr = $itemCreated;
+                            } elseif ($saleCreated && $saleDatePart && substr($saleCreated, 0, 10) === $saleDatePart) {
+                                $dtStr = $saleCreated;
+                            } elseif ($saleDatePart) {
+                                $timePart = $itemCreated ? substr($itemCreated, 11, 8) : ($saleCreated ? substr($saleCreated, 11, 8) : '12:00:00');
+                                $dtStr = $saleDatePart . ' ' . $timePart;
+                            } else {
+                                $dtStr = $itemCreated ?: ($saleCreated ?: now()->format('Y-m-d H:i:s'));
+                            }
+
+                            $pRows[] = [
+                                'sort_key'    => $dtStr . '_2',
+                                'type'        => 'sale',
+                                'date'        => $dtStr,
+                                'description' => "({$r->ref} , {$r->party} , {$r->warehouse_name})",
+                                'ref'         => $r->ref,
+                                'qty_in'      => null,
+                                'qty_out'     => $directQty,
+                                'rate'        => (float) $r->price,
+                                'sale_price'  => (float) $r->price,
+                                'cost_price'  => null,
+                                'balance'     => null,
+                                'product_id'  => $pId,
+                                'item_code'   => $p->item_code,
+                                'item_name'   => $p->item_name,
+                            ];
+                        }
+                    }
                 }
 
                 // ── Delivery Challans ──

@@ -153,7 +153,7 @@ class DeliveryNoteController extends Controller
                 foreach ($productIds as $i => $pid) {
                     if (!$pid) continue;
                     $product = \App\Models\Product::find($pid);
-                    $ppb = (int)($product->pieces_per_box ?? 1);
+                    $ppb = $this->resolveRowPpb($product, $uomIds[$i] ?? null);
                     $pieces = $this->parseQtyToPieces($qtys[$i], $ppb);
                     $freePieces = (int)($freeQtys[$i] ?? 0);
                     $totalPiecesToDeduct = $pieces + $freePieces;
@@ -225,19 +225,47 @@ class DeliveryNoteController extends Controller
 
     public function edit($id)
     {
-        $branchId = $this->getBranchId();
-        $dc = DeliveryNote::with(['items.product.unit', 'items.uom', 'customer', 'sale.items'])->findOrFail($id);
-        if ($dc->status === 'cancelled') return redirect()->route('delivery.note.index')->with('error', 'Cannot edit cancelled DC.');
+        $dc = DeliveryNote::with([
+            'items.product.unit',
+            'items.product.packings',
+            'items.uom',
+            'items.saleItem',
+            'items.batch',
+            'customer',
+            'sale.items',
+        ])->findOrFail($id);
 
-        $branch    = \App\Models\Branch::find($branchId);
+        if ($dc->status === 'cancelled') {
+            return redirect()->route('delivery.note.index')->with('error', 'Cannot edit cancelled DC.');
+        }
+
+        if ($dc->sale && $dc->sale->sale_status === 'post') {
+            return redirect()->route('delivery.note.index')->with(
+                'error',
+                "Delivery Note #{$dc->dc_no} is linked to Posted Sale Invoice #{$dc->sale->invoice_no}. Please un-post the Sale Invoice first before editing this Delivery Note."
+            );
+        }
+
+        $branchId   = $dc->branch_id ?: $this->getBranchId();
+        $branch     = \App\Models\Branch::find($branchId);
         $branchName = $branch ? $branch->name : 'Head Office';
         $warehouses = \App\Models\Warehouse::when($branchId, fn($q) => $q->where('branch_id', $branchId))->get();
-        $customers = \App\Models\Customer::when($branchId, fn ($q) => $q->where('branch_id', $branchId))->get();
-        $products = \App\Models\Product::with('packings')->orderBy('item_name')->get()
+        $customers  = \App\Models\Customer::when($branchId, fn ($q) => $q->where('branch_id', $branchId))->get();
+        $products   = \App\Models\Product::with(['packings', 'unit'])->orderBy('item_name')->get()
             ->map(fn($p) => [
-                'id' => $p->id, 'item_name' => $p->item_name, 'item_code' => $p->item_code,
-                'pieces_per_box' => $p->pieces_per_box, 'unit_name' => $p->unit?->name ?? 'Piece',
-                'packings' => $p->packings->map(fn($u) => ['id' => $u->id, 'name' => $u->name, 'pieces_per_box' => $u->pieces_per_box])
+                'id' => $p->id,
+                'item_name' => $p->item_name,
+                'item_code' => $p->item_code,
+                'hs_code' => $p->hs_code,
+                'sale_price_per_piece' => (float) ($p->sale_price_per_piece ?? 0),
+                'pieces_per_box' => $p->pieces_per_box,
+                'unit_name' => $p->unit?->name ?? 'Piece',
+                'packings' => $p->packings->map(fn($u) => [
+                    'id' => $u->id,
+                    'name' => $u->name,
+                    'pieces_per_box' => $u->pieces_per_box,
+                    'sale_price' => (float) ($u->sale_price ?? 0),
+                ]),
             ]);
 
         $saleOrders = !$dc->sale_id
@@ -264,34 +292,45 @@ class DeliveryNoteController extends Controller
                 'qty.*.required'          => 'Delivery quantity is required for all items.',
             ]);
 
-            $dcNote = DeliveryNote::with('items')->findOrFail($id);
+            $dcNote = DeliveryNote::with(['items', 'sale'])->findOrFail($id);
             if ($dcNote->status === 'cancelled') throw new \Exception('Cannot update cancelled DC.');
+            if ($dcNote->sale && $dcNote->sale->sale_status === 'post') {
+                throw new \Exception("Cannot update Delivery Note #{$dcNote->dc_no} because linked Sale Invoice #{$dcNote->sale->invoice_no} is Posted. Please un-post the Sale Invoice first.");
+            }
 
             DB::transaction(function () use ($request, $dcNote) {
+                $oldSale = $dcNote->sale;
                 $this->revertDCItems($dcNote);
                 $dcNote->items()->delete();
 
                 $branchId = $dcNote->branch_id;
                 $deliveryType = $request->input('delivery_type', $dcNote->delivery_type);
-                $isSample = ($deliveryType === 'donation');
-                $isStandard = ($deliveryType === 'standard');
-                $sale = $isStandard ? $dcNote->sale : null;
-                $pIds = $request->product_id; $uIds = $request->uom_id; $qtys = $request->qty;
-                $prices = $request->price; $wIds = $request->warehouse_id; $bIds = $request->batch_id;
-                $siIds = $request->sale_item_id; $fQtys = $request->free_qty;
+                $isSample = ($deliveryType === 'donation' || $request->boolean('is_sample'));
+                $pIds = $request->product_id; $uIds = $request->uom_id ?? []; $qtys = $request->qty;
+                $prices = $request->price ?? []; $wIds = $request->warehouse_id; $bIds = $request->batch_id ?? [];
+                $siIds = $request->sale_item_id ?? []; $fQtys = $request->free_qty ?? [];
 
                 $subtotal = 0;
                 foreach ($pIds as $i => $pid) {
                     if (!$pid) continue;
                     $product = \App\Models\Product::find($pid);
-                    $pieces = $this->parseQtyToPieces($qtys[$i], (int)($product->pieces_per_box ?? 1));
+                    $uomId = !empty($uIds[$i]) ? (int) $uIds[$i] : null;
+                    $ppb = $this->resolveRowPpb($product, $uomId);
+                    $pieces = $this->parseQtyToPieces($qtys[$i], $ppb);
                     $freePcs = (int)($fQtys[$i] ?? 0); $totalPcs = $pieces + $freePcs;
                     if ($totalPcs <= 0) continue;
 
-                    $siId = $siIds[$i] ?? null;
+                    $siId = !empty($siIds[$i]) ? (int) $siIds[$i] : null;
                     if ($siId) {
                         $si = SaleItem::find($siId);
-                        if ($pieces > ($si->total_pieces - $si->delivered_qty)) throw new \Exception("Limit exceeded for {$product->item_name}.");
+                        if (!$si) {
+                            $siId = null;
+                        } else {
+                            $allowedForRow = max(0, (int) $si->total_pieces - (int) $si->delivered_qty);
+                            if ($pieces > $allowedForRow) {
+                                throw new \Exception("Limit exceeded for {$product->item_name}. Max allowed: {$allowedForRow} pcs.");
+                            }
+                        }
                     }
 
                     $lineTotal = $pieces * (float)($prices[$i] ?? 0);
@@ -307,7 +346,7 @@ class DeliveryNoteController extends Controller
 
                     $dcItem = DeliveryNoteItem::create([
                         'dc_note_id' => $dcNote->id, 'sale_item_id' => $siId, 'product_id' => $pid,
-                        'uom_id' => $uIds[$i] ?? null, 'warehouse_id' => $wIds[$i], 'batch_id' => $pB,
+                        'uom_id' => $uomId, 'warehouse_id' => $wIds[$i], 'batch_id' => $pB,
                         'lot_number' => $pL, 'mfg_date' => $pM, 'exp_date' => $pE, 'qty' => $pieces,
                         'total_pieces' => $pieces, 'free_qty' => $freePcs, 'price' => (float)($prices[$i] ?? 0), 'line_total' => $lineTotal,
                     ]);
@@ -344,7 +383,15 @@ class DeliveryNoteController extends Controller
                     'enable_hs_code' => $request->boolean('enable_hs_code') ? 1 : 0,
                     'subtotal'       => $subtotal, 'net_amount' => $subtotal,
                 ]);
-                if ($sale) $this->syncSaleStatus($sale);
+                if ($oldSale) {
+                    $this->syncSaleStatus($oldSale);
+                }
+                if ($linkedSaleId && (!$oldSale || (int) $oldSale->id !== (int) $linkedSaleId)) {
+                    $newSale = Sale::find($linkedSaleId);
+                    if ($newSale) {
+                        $this->syncSaleStatus($newSale);
+                    }
+                }
             });
             return redirect()->route('delivery.note.index')->with('success', 'DC updated successfully.');
         } catch (\Exception $e) { return back()->withInput()->withErrors(['error' => $e->getMessage()]); }
@@ -353,8 +400,11 @@ class DeliveryNoteController extends Controller
     public function cancel($id)
     {
         try {
-            $dcNote = DeliveryNote::with('items')->findOrFail($id);
+            $dcNote = DeliveryNote::with(['items', 'sale'])->findOrFail($id);
             if ($dcNote->status === 'cancelled') return back()->with('error', 'Already cancelled.');
+            if ($dcNote->sale && $dcNote->sale->sale_status === 'post') {
+                return back()->with('error', "Cannot cancel Delivery Note #{$dcNote->dc_no} because linked Sale Invoice #{$dcNote->sale->invoice_no} is Posted. Please un-post the Sale Invoice first.");
+            }
             DB::transaction(function () use ($dcNote) {
                 $this->revertDCItems($dcNote);
                 $dcNote->update(['status' => 'cancelled']);
@@ -388,7 +438,16 @@ class DeliveryNoteController extends Controller
 
     private function syncSaleStatus(Sale $sale)
     {
+        $sale->refresh();
+        // Never overwrite the status of a Sale Invoice (SIN) — SIN status is governed by Post / Un-post
+        if (in_array($sale->sale_status, ['post', 'un-post'], true) || strtolower((string) $sale->mode) === 'sin') {
+            return;
+        }
+
         $items = SaleItem::where('sale_id', $sale->id)->get();
+        if ($items->isEmpty()) {
+            return;
+        }
         $deliveredCount = 0;
         $fully = $items->every(function ($si) use (&$deliveredCount) {
             if ($si->delivered_qty > 0) $deliveredCount++;
@@ -416,7 +475,9 @@ class DeliveryNoteController extends Controller
     {
         $sale = Sale::with(['items.product.unit', 'items.uom', 'customer_relation'])->findOrFail($id);
         $items = $sale->items->filter(fn($i) => ($i->total_pieces - ($i->delivered_qty ?? 0)) > 0)->map(function($i) {
-            $ppb = $i->product->pieces_per_box > 0 ? (int)$i->product->pieces_per_box : 1;
+            $ppb = ($i->uom && $i->uom->pieces_per_box > 0)
+                ? (int) $i->uom->pieces_per_box
+                : (($i->uom_factor ?? 0) > 1 ? (int) $i->uom_factor : ($i->product->pieces_per_box > 0 ? (int) $i->product->pieces_per_box : 1));
             $rem = max(0, (int)$i->total_pieces - (int)$i->delivered_qty);
             $wStock = \App\Models\WarehouseStock::where('product_id', $i->product_id)->where('warehouse_id', $i->warehouse_id)->first();
             return [
@@ -436,6 +497,17 @@ class DeliveryNoteController extends Controller
         $saleId = (int)$request->sale_id ?: null;
         $branchId = $this->getBranchId() ?? (int)($request->branch_id ?? 1);
         return response()->json(['dc_no' => DeliveryNote::generateDcNo($saleId, $branchId)]);
+    }
+
+    private function resolveRowPpb($product, $uomId = null): int
+    {
+        if ($uomId) {
+            $uom = \App\Models\ProductUom::find($uomId);
+            if ($uom && (int) $uom->pieces_per_box > 0) {
+                return (int) $uom->pieces_per_box;
+            }
+        }
+        return max(1, (int) ($product->pieces_per_box ?? 1));
     }
 
     private function parseQtyToPieces($input, $ppb)

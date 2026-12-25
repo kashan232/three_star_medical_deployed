@@ -44,19 +44,39 @@ class StockReconciliationService
                     ->where('purchases.status_purchase', '!=', 'draft')
                     ->sum(DB::raw("COALESCE(NULLIF(purchase_items.boxes_qty * COALESCE(purchase_items.pieces_per_box, 1), 0), NULLIF(purchase_items.qty * COALESCE(purchase_items.uom_factor, 1), 0), purchase_items.qty, 0)"));
 
-                // 2. Direct Sales (without active DCs)
-                $sold = (float) DB::table('sale_items')
+                // 2. Direct Sales (including direct additions on DC-backed posted SINs, net of DC-covered quantities)
+                $saleRowsInWh = DB::table('sale_items')
                     ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
                     ->where('sale_items.product_id', $pId)
                     ->where('sale_items.warehouse_id', $whId)
-                    ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
-                    ->whereNotExists(function ($query) {
-                        $query->select(DB::raw(1))
-                            ->from('delivery_notes')
-                            ->whereColumn('delivery_notes.sale_id', 'sales.id')
-                            ->where('delivery_notes.status', '!=', 'cancelled');
-                    })
-                    ->sum(DB::raw("COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * $ppb)"));
+                    ->whereIn('sales.sale_status', ['posted', 'post'])
+                    ->select(
+                        'sales.id as sale_id',
+                        DB::raw("SUM(COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * $ppb)) as sale_qty")
+                    )
+                    ->groupBy('sales.id')
+                    ->get();
+
+                $sold = 0.0;
+                if ($saleRowsInWh->isNotEmpty()) {
+                    $whSaleIds = $saleRowsInWh->pluck('sale_id')->all();
+                    $dcOnWhSales = DB::table('delivery_note_items')
+                        ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
+                        ->whereIn('delivery_notes.sale_id', $whSaleIds)
+                        ->where('delivery_note_items.product_id', $pId)
+                        ->where('delivery_note_items.warehouse_id', $whId)
+                        ->where('delivery_notes.status', '!=', 'cancelled')
+                        ->select(
+                            'delivery_notes.sale_id',
+                            DB::raw("SUM(COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * $ppb)) as dc_qty")
+                        )
+                        ->groupBy('delivery_notes.sale_id')
+                        ->pluck('dc_qty', 'sale_id');
+
+                    foreach ($saleRowsInWh as $srw) {
+                        $sold += max(0.0, (float) $srw->sale_qty - (float) ($dcOnWhSales[$srw->sale_id] ?? 0));
+                    }
+                }
 
                 // 3. Delivery Notes (DCs)
                 $delivered = (float) DB::table('delivery_note_items')
@@ -127,10 +147,10 @@ class StockReconciliationService
                     $updatedStocks++;
                 }
 
-                // Sync product_batches in this warehouse
+                // Sync product_batches in this warehouse (real expiry dates before NULL expiry dates)
                 $batches = ProductBatch::where('product_id', $pId)
                     ->where('warehouse_id', $whId)
-                    ->orderBy('exp_date', 'asc')
+                    ->orderByRaw('CASE WHEN exp_date IS NULL THEN 1 ELSE 0 END, exp_date ASC, id ASC')
                     ->get();
 
                 if ($batches->isNotEmpty()) {
@@ -167,22 +187,67 @@ class StockReconciliationService
                 }
             }
 
-            // ── 2. Clean up rogue duplicate sale movements on sales that have active DCs ──
-            // If a sale has active Delivery Notes, DC manages all stock deduction. Any 'sale' or 'sale_in'
-            // movement linked to that sale was created accidentally before the DC-check fix and causes phantom stock.
-            $duplicateSaleMovs = DB::table('stock_movements')
-                ->where('product_id', $pId)
-                ->whereIn('ref_type', ['sale', 'sale_in', 'sale_cancel'])
-                ->whereExists(function ($query) {
-                    $query->select(DB::raw(1))
-                        ->from('delivery_notes')
-                        ->whereColumn('delivery_notes.sale_id', 'stock_movements.ref_id')
-                        ->where('delivery_notes.status', '!=', 'cancelled');
-                })
-                ->delete();
+            // ── 2. Compute per-sale direct (non-DC) expected quantities ──
+            $allPostedSalesForProd = DB::table('sale_items')
+                ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
+                ->where('sale_items.product_id', $pId)
+                ->whereIn('sales.sale_status', ['posted', 'post'])
+                ->select(
+                    'sales.id as sale_id',
+                    'sales.invoice_no',
+                    'sales.sale_date',
+                    'sales.created_at as sale_created_at',
+                    'sales.branch_id as sale_branch_id',
+                    DB::raw("SUM(COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * $ppb)) as total_sale_pieces")
+                )
+                ->groupBy(
+                    'sales.id',
+                    'sales.invoice_no',
+                    'sales.sale_date',
+                    'sales.created_at',
+                    'sales.branch_id'
+                )
+                ->get();
 
-            if ($duplicateSaleMovs > 0) {
-                $updatedMovements += $duplicateSaleMovs;
+            $postedSaleIdsForProd = $allPostedSalesForProd->pluck('sale_id')->all();
+            $dcTotalsBySaleId = empty($postedSaleIdsForProd)
+                ? collect()
+                : DB::table('delivery_note_items')
+                    ->join('delivery_notes', 'delivery_notes.id', '=', 'delivery_note_items.dc_note_id')
+                    ->whereIn('delivery_notes.sale_id', $postedSaleIdsForProd)
+                    ->where('delivery_note_items.product_id', $pId)
+                    ->where('delivery_notes.status', '!=', 'cancelled')
+                    ->select(
+                        'delivery_notes.sale_id',
+                        DB::raw("SUM(COALESCE(NULLIF(delivery_note_items.total_pieces, 0), delivery_note_items.qty * $ppb)) as dc_qty")
+                    )
+                    ->groupBy('delivery_notes.sale_id')
+                    ->pluck('dc_qty', 'sale_id');
+
+            $fullyDcCoveredSaleIds = [];
+            $saleGroups = collect();
+            foreach ($allPostedSalesForProd as $sgRow) {
+                $dcCovered = (float) ($dcTotalsBySaleId[$sgRow->sale_id] ?? 0);
+                $directExpected = max(0.0, (float) $sgRow->total_sale_pieces - $dcCovered);
+                if ($dcCovered > 0 && $directExpected <= 0.001) {
+                    $fullyDcCoveredSaleIds[] = $sgRow->sale_id;
+                } elseif ($directExpected > 0.001) {
+                    $sgRow->total_sale_pieces = $directExpected;
+                    $saleGroups->push($sgRow);
+                }
+            }
+
+            // Clean up rogue duplicate sale movements ONLY on sales where 100% of quantity is covered by DCs
+            if (!empty($fullyDcCoveredSaleIds)) {
+                $duplicateSaleMovs = DB::table('stock_movements')
+                    ->where('product_id', $pId)
+                    ->whereIn('ref_type', ['sale', 'sale_in', 'sale_cancel'])
+                    ->whereIn('ref_id', $fullyDcCoveredSaleIds)
+                    ->delete();
+
+                if ($duplicateSaleMovs > 0) {
+                    $updatedMovements += $duplicateSaleMovs;
+                }
             }
 
             // ── 3. Reconcile stock_movements for Delivery Notes (DCs) ──
@@ -252,33 +317,7 @@ class StockReconciliationService
                 }
             }
 
-            // ── 4. Reconcile stock_movements for Direct Sales (without active DCs) ──
-            $saleGroups = DB::table('sale_items')
-                ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-                ->where('sale_items.product_id', $pId)
-                ->whereIn('sales.sale_status', ['posted', 'post', 'in_delivery', 'delivered'])
-                ->whereNotExists(function ($query) {
-                    $query->select(DB::raw(1))
-                        ->from('delivery_notes')
-                        ->whereColumn('delivery_notes.sale_id', 'sales.id')
-                        ->where('delivery_notes.status', '!=', 'cancelled');
-                })
-                ->select(
-                    'sales.id as sale_id',
-                    'sales.invoice_no',
-                    'sales.sale_date',
-                    'sales.created_at as sale_created_at',
-                    'sales.branch_id as sale_branch_id',
-                    DB::raw("SUM(COALESCE(NULLIF(sale_items.total_pieces, 0), sale_items.qty * $ppb)) as total_sale_pieces")
-                )
-                ->groupBy(
-                    'sales.id',
-                    'sales.invoice_no',
-                    'sales.sale_date',
-                    'sales.created_at',
-                    'sales.branch_id'
-                )
-                ->get();
+            // ── 4. Reconcile stock_movements for Direct Sales & Direct Additions ──
 
             foreach ($saleGroups as $sg) {
                 $expectedPieces = (float) $sg->total_sale_pieces;

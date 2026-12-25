@@ -251,6 +251,12 @@
                     <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
                 </div>
             @endif
+            @if (session('error'))
+                <div class="alert alert-danger alert-dismissible fade show rounded-3" role="alert">
+                    <i class="fas fa-exclamation-circle me-2"></i>{{ session('error') }}
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                </div>
+            @endif
 
             {{-- Header --}}
             <div class="page-glass-header">
@@ -419,20 +425,29 @@
                                             @endif
                                         </td>
                                         <td class="text-center">
+                                            @php
+                                                $isLockedByPostedSin = ($dc->sale && $dc->sale->sale_status === 'post');
+                                            @endphp
                                             <div class="d-flex justify-content-center gap-2">
                                                  <a href="{{ route('delivery.note.print', $dc->id) }}" class="btn-action" title="Print Delivery Challan" target="_blank">
                                                     <i class="fas fa-print"></i>
                                                 </a>
                                                 @if($dc->status !== 'cancelled')
-                                                    <a href="{{ route('delivery.note.edit', $dc->id) }}" class="btn-action text-primary" title="Edit DC">
-                                                        <i class="fas fa-edit"></i>
-                                                    </a>
-                                                    <form action="{{ route('delivery.note.cancel', $dc->id) }}" method="POST" id="cancel-form-{{ $dc->id }}" style="display:inline;">
-                                                        @csrf
-                                                        <button type="button" class="btn-action text-danger" title="Cancel DC" onclick="confirmCancel({{ $dc->id }})">
-                                                            <i class="fas fa-trash-alt"></i>
-                                                        </button>
-                                                    </form>
+                                                    @if($isLockedByPostedSin)
+                                                        <span class="btn-action text-muted" style="cursor:not-allowed; opacity:0.6;" title="Billed on Posted SIN {{ $dc->sale->invoice_no }} — Un-post SIN first to edit or cancel">
+                                                            <i class="fas fa-lock"></i>
+                                                        </span>
+                                                    @else
+                                                        <a href="{{ route('delivery.note.edit', $dc->id) }}" class="btn-action text-primary" title="Edit DC">
+                                                            <i class="fas fa-edit"></i>
+                                                        </a>
+                                                        <form action="{{ route('delivery.note.cancel', $dc->id) }}" method="POST" id="cancel-form-{{ $dc->id }}" style="display:inline;">
+                                                            @csrf
+                                                            <button type="button" class="btn-action text-danger" title="Cancel DC" onclick="confirmCancel({{ $dc->id }})">
+                                                                <i class="fas fa-trash-alt"></i>
+                                                            </button>
+                                                        </form>
+                                                    @endif
                                                 @endif
                                                  @if ($dc->sale && in_array($dc->sale->sale_status, ['draft', 'in_delivery']) && $dc->status !== 'cancelled')
                                                     <a href="{{ route('delivery.note.create', ['sale_id' => $dc->sale->id]) }}"

@@ -1750,6 +1750,7 @@
             $btn.addClass('has-value');
 
             $row.find('.item-id').val(p.id);
+            $row.find('.dc-item-id').val('');
             $row.find('.item-code').val(p.item_code || '');
             $row.find('.item-name').val(p.item_name || '');
             $row.find('.hs-code').val(p.hs_code || '');
@@ -2054,6 +2055,7 @@
 
             let params = { warehouse_id: warehouseId };
             if (isSoMode) params.include_empty = 1;
+            if (selectedBatchId) params.selected_batch_id = selectedBatchId;
 
             $.get("{{ route('batches.for.product', ':id') }}".replace(':id', productId), params, function(batches) {
                 batches.forEach(function(batch) {
@@ -2066,7 +2068,7 @@
                 });
                 
                 if (selectedBatchId) {
-                    $batchSelect.val(selectedBatchId).trigger('change');
+                    $batchSelect.val(String(selectedBatchId)).trigger('change');
                 }
             });
         }
@@ -2091,6 +2093,7 @@
                 <td>
                     <input type="hidden" name="product_id[]" class="item-id">
                     <input type="hidden" name="warehouse_id[]" class="item-warehouse row-warehouse-id" value="{{ $defaultWhId }}">
+                    <input type="hidden" name="dc_item_id[]" class="dc-item-id" value="">
                     <input type="text" name="item_code[]" class="form-control bg-transparent border-0 px-0 item-code" readonly>
                 </td>
                 <td style="font-weight:600; color:#334155;">
@@ -2522,7 +2525,21 @@
                 $.getJSON("{{ route('product.details', ':id') }}".replace(':id', prodId), function(p) {
                     populateProductRow($lastRow, p);
 
-                    let ppb = parseInt(p.pieces_per_box) || parseInt(item.ppb) || 1;
+                    if (item.dc_item_id || item.dc_note_id) {
+                        $lastRow.find('.dc-item-id').val(item.dc_item_id || item.id || '');
+                    }
+
+                    // Restore UOM / packing factor if present
+                    let itemFactor = parseInt(item.uom_factor) || parseInt(p.pieces_per_box) || parseInt(item.ppb) || 1;
+                    if (item.uom_id) {
+                        let $pkgSel = $lastRow.find('.packing-select');
+                        if ($pkgSel.find('option[value="' + item.uom_id + '"]').length > 0) {
+                            $pkgSel.val(String(item.uom_id)).trigger('change');
+                            itemFactor = parseInt($lastRow.find('.item_uom_factor').val()) || itemFactor;
+                        }
+                    }
+
+                    let ppb = itemFactor > 0 ? itemFactor : 1;
                     let totalPieces = parseInt(item.total_pieces) || 0;
                     if (totalPieces === 0 && item.qty) {
                         totalPieces = Math.round((parseFloat(item.qty) || 0) * ppb);
@@ -2533,30 +2550,56 @@
                     $lastRow.find('.quantity').val(boxes);
                     $lastRow.find('.loose_pieces').val(pcs);
 
+                    let freePcs = parseFloat(item.free_total_pieces ?? item.free_qty ?? 0) || 0;
+                    if (freePcs > 0) {
+                        $lastRow.find('.free_loose_pieces').val(freePcs);
+                    }
+
                     if (item.price && parseFloat(item.price) > 0) {
                         $lastRow.find('.price').val(parseFloat(item.price).toFixed(2));
                     }
 
                     if (item.discount_amount !== undefined && parseFloat(item.discount_amount) > 0) {
+                        $lastRow.find('.item-disc-type').val('amount');
+                        $lastRow.find('.toggle-type').data('type', 'amount').text('Rs').removeClass('btn-outline-info').addClass('btn-outline-secondary');
                         $lastRow.find('.item_disc').val(parseFloat(item.discount_amount));
                     } else if (item.discount_percent !== undefined && parseFloat(item.discount_percent) > 0) {
+                        $lastRow.find('.item-disc-type').val('percent');
+                        $lastRow.find('.toggle-type').data('type', 'percent').text('%').removeClass('btn-outline-secondary').addClass('btn-outline-info');
                         $lastRow.find('.item_disc').val(parseFloat(item.discount_percent));
                     }
 
+                    if (item.gst_percent !== undefined && parseFloat(item.gst_percent) > 0) {
+                        $lastRow.find('.gst').val(parseFloat(item.gst_percent));
+                    }
+                    if (item.inc_tax !== undefined && parseFloat(item.inc_tax) > 0) {
+                        $lastRow.find('.inc-tax').val(parseFloat(item.inc_tax));
+                    }
+                    if (item.adv_tax !== undefined && parseFloat(item.adv_tax) > 0) {
+                        $lastRow.find('.adv-tax').val(parseFloat(item.adv_tax));
+                    }
+
                     if (item.lot_number || item.lot_no || item.batch_no) {
-                        $lastRow.find('.lot-no-display').val(item.lot_number || item.lot_no || item.batch_no);
+                        let rawLotVal = String(item.lot_number || item.lot_no || item.batch_no).trim();
+                        if (!['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-'].includes(rawLotVal.toUpperCase())) {
+                            $lastRow.find('.lot-no-display').val(rawLotVal);
+                        }
                     }
 
                     let wh_id = item.warehouse_id || defaultWhId;
                     if (wh_id) {
                         let $whSelect = $lastRow.find('.item-warehouse');
-                        let checkInterval = setInterval(function() {
-                            if ($whSelect.find('option[value="' + wh_id + '"]').length > 0) {
-                                $whSelect.val(wh_id).trigger('change');
-                                clearInterval(checkInterval);
-                            }
-                        }, 100);
-                        setTimeout(() => clearInterval(checkInterval), 3000);
+                        if ($whSelect.is('input')) {
+                            $whSelect.val(wh_id);
+                        } else {
+                            let checkInterval = setInterval(function() {
+                                if ($whSelect.find('option[value="' + wh_id + '"]').length > 0) {
+                                    $whSelect.val(wh_id).trigger('change');
+                                    clearInterval(checkInterval);
+                                }
+                            }, 100);
+                            setTimeout(() => clearInterval(checkInterval), 3000);
+                        }
                     }
 
                     if (item.batch_id) {

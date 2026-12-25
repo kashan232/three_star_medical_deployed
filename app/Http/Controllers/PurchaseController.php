@@ -69,7 +69,7 @@ class PurchaseController extends Controller
     {
         try {
             DB::beginTransaction();
-            $purchase = Purchase::with('items.product')->findOrFail($id);
+            $purchase = Purchase::with(['items.product', 'items.batch'])->findOrFail($id);
 
             if ($purchase->status_purchase !== 'post') {
                 return response()->json(['success' => false, 'message' => 'Only posted GRNs can be un-posted.'], 422);
@@ -85,47 +85,55 @@ class PurchaseController extends Controller
                 return response()->json(['success' => false, 'message' => 'Cannot un-post. There are existing returns for this purchase.'], 422);
             }
 
-            // 1. Check Batch Utilization
+            // 1. Check Batch Utilization (via direct purchase_item_id batch link first, legacy fallback second)
+            $resolvedBatches = [];
             foreach ($purchase->items as $item) {
-                if (! empty($item->batch_no)) {
-                    $batch = ProductBatch::where('product_id', $item->product_id)
-                        ->where('batch_number', $item->batch_no)
+                $batch = $item->batch;
+                $rawBatchNo = trim((string) ($item->batch_no ?? ''));
+                $isRealBatchNo = $rawBatchNo !== '' && !in_array(strtoupper($rawBatchNo), ['NO-BATCH', 'NO BATCH', 'N/A', 'NONE']);
+
+                if (!$batch && $isRealBatchNo) {
+                    $batch = ProductBatch::whereNull('purchase_item_id')
+                        ->where('product_id', $item->product_id)
+                        ->where('batch_number', $rawBatchNo)
+                        ->where('warehouse_id', $item->warehouse_id ?: $purchase->warehouse_id)
                         ->where('branch_id', $purchase->branch_id)
                         ->first();
-                    
-                    if ($batch && $batch->qty_remaining < $batch->qty_received) {
+                }
+
+                if ($batch) {
+                    $resolvedBatches[$item->id] = $batch;
+                    $usedInSales = DB::table('sale_item_batches')->where('product_batch_id', $batch->id)->exists();
+                    if (((float) $batch->qty_remaining + 0.001 < (float) $batch->qty_received) || $usedInSales) {
+                        $dispLot = $batch->batch_number ?: ($rawBatchNo ?: 'NO-BATCH');
+                        $prodName = $item->product->item_name ?? ('Product #' . $item->product_id);
+                        DB::rollBack();
                         return response()->json([
-                            'success' => false, 
-                            'message' => "Cannot un-post. Batch '{$item->batch_no}' for product '{$item->product->item_name}' has already been partially used/sold."
+                            'success' => false,
+                            'message' => "Cannot un-post. Batch '{$dispLot}' for product '{$prodName}' has already been partially or fully used."
                         ], 422);
                     }
                 }
             }
 
-            // 2. Reverse Inventory (Stock)
-            foreach ($purchase->items as $item) {
-                $ppb = (float)($item->pieces_per_box > 0 ? $item->pieces_per_box : 1);
-                $totalPieces = $this->parseNotationToPieces($item->qty, $ppb, $item->size_mode, $item->loose_qty) + ($item->free_qty_pieces ?? 0);
-                
-                StockService::debit(
-                    $item->product_id,
-                    $item->uom_id ?? null,
-                    $item->warehouse_id ?: $purchase->warehouse_id,
-                    $purchase->branch_id,
-                    $totalPieces
-                );
+            // 2. Reverse Inventory (Stock) — symmetric with approvePurchase()
+            $hasGatepass = \App\Models\InwardGatepass::where('purchase_id', $purchase->id)->exists();
+            if (! $hasGatepass) {
+                foreach ($purchase->items as $item) {
+                    $totalPieces = (float) $item->total_pieces + (float) ($item->free_qty_pieces ?? 0);
 
-                // DELETE the batch entirely so it disappears from reports
-                // Using the direct relationship is more reliable than matching by strings
-                if ($item->batch) {
-                    $item->batch->delete();
-                } elseif (! empty($item->batch_no)) {
-                    // Fallback for any legacy records or manual matches
-                    ProductBatch::where('product_id', $item->product_id)
-                        ->where('batch_number', $item->batch_no)
-                        ->where('warehouse_id', $item->warehouse_id ?: $purchase->warehouse_id)
-                        ->where('branch_id', $purchase->branch_id)
-                        ->delete();
+                    StockService::debit(
+                        $item->product_id,
+                        $item->uom_id ?? null,
+                        $item->warehouse_id ?: $purchase->warehouse_id,
+                        $purchase->branch_id,
+                        $totalPieces
+                    );
+
+                    // Delete ONLY the batch belonging to this PurchaseItem
+                    if (isset($resolvedBatches[$item->id])) {
+                        $resolvedBatches[$item->id]->delete();
+                    }
                 }
             }
 
@@ -305,30 +313,28 @@ class PurchaseController extends Controller
                     $stockQty
                 );
 
-                // Create or reactivate a held batch
+                // Create or update the dedicated batch for this specific PurchaseItem (never overwrite other purchases' NO-BATCH / repeat-lot rows)
                 $rawBatch = trim((string) ($item->batch_no ?? ''));
                 $hasBatch = !empty($rawBatch) && !in_array(strtoupper($rawBatch), ['NO-BATCH', 'NO BATCH', 'N/A', 'NONE']);
-                $hasExp   = !empty($item->exp_date);
+                $batchNumber = $hasBatch ? $rawBatch : 'NO-BATCH';
 
-                if (true) { // Always create batch (NO-BATCH if no batch/expiry provided)
-                    $batchNumber = $hasBatch ? $rawBatch : 'NO-BATCH';
-                    \App\Models\ProductBatch::updateOrCreate(
-                        [
-                            'product_id'   => $item->product_id,
-                            'batch_number' => $batchNumber,
-                            'branch_id'    => $branchId,
-                            'warehouse_id' => $item->warehouse_id ?: $warehouseId,
-                        ],
-                        [
-                            'mfg_date'         => !empty($item->mfg_date) ? $item->mfg_date : null,
-                            'exp_date'         => !empty($item->exp_date) ? $item->exp_date : null,
-                            'qty_received'     => $stockQty,
-                            'qty_remaining'    => $stockQty,
-                            'status'           => 'active',
-                            'purchase_item_id' => $item->id,
-                        ]
-                    );
-                }
+                \App\Models\ProductBatch::updateOrCreate(
+                    [
+                        'purchase_item_id' => $item->id,
+                    ],
+                    [
+                        'product_id'    => $item->product_id,
+                        'branch_id'     => $branchId,
+                        'warehouse_id'  => $item->warehouse_id ?: $warehouseId,
+                        'batch_number'  => $batchNumber,
+                        'mfg_date'      => !empty($item->mfg_date) ? $item->mfg_date : null,
+                        'exp_date'      => !empty($item->exp_date) ? $item->exp_date : null,
+                        'qty_received'  => $stockQty,
+                        'qty_remaining' => $stockQty,
+                        'source_type'   => 'purchase',
+                        'status'        => 'active',
+                    ]
+                );
 
             }
 
@@ -499,7 +505,7 @@ class PurchaseController extends Controller
                 'price' => 'array',
                 'price.*' => 'nullable|required_with:product_id.*|numeric|min:0',
                 'unit' => 'array',
-                'unit.*' => 'nullable|required_with:product_id.*|string',
+                'unit.*' => 'nullable|string',
                 'item_discount.*' => 'nullable|numeric|min:0',
                 'item_warehouse_id' => 'array',
                 'item_warehouse_id.*' => 'nullable|exists:warehouses,id',
@@ -517,31 +523,71 @@ class PurchaseController extends Controller
             throw $e;
         }
 
+        // Prevent overwriting an already-posted GRN without un-posting first
+        if ($request->filled('draft_id')) {
+            $checkExisting = Purchase::find($request->draft_id);
+            if ($checkExisting && $checkExisting->status_purchase === 'post') {
+                $errMsg = "Purchase #{$checkExisting->invoice_no} is already Posted. Please un-post it first before editing.";
+                if ($request->ajax()) {
+                    return response()->json(['success' => false, 'message' => $errMsg], 422);
+                }
+                return back()->with('error', $errMsg);
+            }
+        }
+
         // Wrap in transaction... to allow returning $purchase outside
         $purchase = DB::transaction(function () use ($validated, $request, $gatepass) {
-
-            // Status Logic
-            $status = ($request->action === 'save_only') ? 'draft' : 'post';
-            $prefix = ($status === 'draft') ? 'PO-' : 'GRN-';
 
             $existingDraft = null;
             if ($request->filled('draft_id')) {
                 $existingDraft = Purchase::find($request->draft_id);
             }
 
-            // Determine branchId: use user's own branch or super admin's selected branch
-            $branchId = auth()->user()->getBranchId() ?? (int) ($validated['branch_id'] ?? 1);
+            $isExistingGrn = $existingDraft && (
+                $existingDraft->status_purchase === 'un-post' ||
+                str_starts_with((string) $existingDraft->invoice_no, 'GRN-')
+            );
 
-            // invoice number scoped per branch (always sequential PO- or GRN-)
-            $invoiceNo = ($existingDraft && str_starts_with($existingDraft->invoice_no, $prefix))
+            // Status & Prefix Logic:
+            // - Saving a PO without posting -> 'draft' / 'PO-'
+            // - Saving an un-posted GRN without posting -> keep 'un-post' / 'GRN-'
+            // - Confirming & Posting either PO or GRN -> 'post' / 'GRN-'
+            if ($request->action === 'save_only') {
+                $status = $isExistingGrn ? 'un-post' : 'draft';
+                $prefix = $isExistingGrn ? 'GRN-' : 'PO-';
+            } else {
+                $status = 'post';
+                $prefix = 'GRN-';
+            }
+
+            // Determine branchId: prefer active branch, then existing record's branch, then request branch
+            $branchId = $this->getBranchId()
+                ?? ($existingDraft ? (int) $existingDraft->branch_id : null)
+                ?? (int) ($validated['branch_id'] ?? 1);
+
+            // Invoice number scoped per branch (preserve existing number when prefix matches)
+            $invoiceNo = ($existingDraft && str_starts_with((string) $existingDraft->invoice_no, $prefix))
                 ? $existingDraft->invoice_no
                 : Purchase::generateInvoiceNo($prefix, $branchId);
+
+            // Preserve PO reference across edits and PO -> GRN conversions
+            $submittedPoNo = trim((string) ($request->purchase_order_no ?? ''));
+            if ($submittedPoNo !== '' && $submittedPoNo !== '000000') {
+                $resolvedPoRef = $submittedPoNo;
+            } elseif ($existingDraft && !empty($existingDraft->po_ref)) {
+                $resolvedPoRef = $existingDraft->po_ref;
+            } elseif ($existingDraft && str_starts_with((string) $existingDraft->invoice_no, 'PO-') && $prefix === 'GRN-') {
+                $resolvedPoRef = $existingDraft->invoice_no;
+            } else {
+                $resolvedPoRef = null;
+            }
 
             $warehouseId = (int) $validated['warehouse_id'];
 
             if ($existingDraft) {
                 $purchase = $existingDraft;
-                // Delete old items so we can recreate them
+                // Delete any orphaned un-posted batches tied to old items before recreating items
+                \App\Models\ProductBatch::whereIn('purchase_item_id', $purchase->items()->pluck('id'))->delete();
                 $purchase->items()->delete();
                 $purchase->update([
                     'branch_id' => $branchId,
@@ -556,8 +602,8 @@ class PurchaseController extends Controller
                     'net_amount' => 0,
                     'due_amount' => 0,
                     'status_purchase' => $status,
-                    'enable_hs_code' => $request->enable_hs_code ? 1 : 0,
-                    'po_ref' => $request->purchase_order_no,
+                    'enable_hs_code' => $request->boolean('enable_hs_code') ? 1 : 0,
+                    'po_ref' => $resolvedPoRef,
                 ]);
             } else {
                 // create header
@@ -575,8 +621,8 @@ class PurchaseController extends Controller
                     'paid_amount' => 0,
                     'due_amount' => 0,
                     'status_purchase' => $status,
-                    'enable_hs_code' => $request->enable_hs_code ? 1 : 0,
-                    'po_ref' => $request->purchase_order_no,
+                    'enable_hs_code' => $request->boolean('enable_hs_code') ? 1 : 0,
+                    'po_ref' => $resolvedPoRef,
                     'created_by' => auth()->id() ?? 1,
                 ]);
             }
@@ -680,15 +726,30 @@ class PurchaseController extends Controller
                 
                 $ppb = $uomFactor;
 
-                $looseInput = $looseQtys[$i] ?? 0;
+                $looseInput = (float) ($looseQtys[$i] ?? 0);
                 $totalPieces = $this->parseNotationToPieces($qtyInput, $ppb, $curSizeMode, $looseInput);
+                if ($totalPieces <= 0 && (float) ($request->free_qty_pieces[$i] ?? $freeQtys[$i] ?? 0) <= 0) {
+                    continue;
+                }
+
+                // Normalize boxes + loose storage so decimal notation and dual-input stay 100% consistent
+                $rawQtyStr = trim((string) $qtyInput);
+                $qtyCleanStr = str_contains($rawQtyStr, '.') ? rtrim(rtrim($rawQtyStr, '0'), '.') : $rawQtyStr;
+                if (str_contains($qtyCleanStr, '.') && !in_array($curSizeMode, ['by_m2', 'by_size'], true)) {
+                    [$normBoxPart, $normPiecePart] = array_pad(explode('.', $qtyCleanStr, 2), 2, '0');
+                    $storedQtyInput = (int) $normBoxPart;
+                    $storedLooseQty = $looseInput + (int) $normPiecePart;
+                } else {
+                    $storedQtyInput = (float) $qtyInput;
+                    $storedLooseQty = $looseInput;
+                }
+                $storedBoxesQty = isset($boxesQtys[$i]) && (float) $boxesQtys[$i] > 0 ? (float) $boxesQtys[$i] : $storedQtyInput;
 
                 // Regardless of mode, the user expects 'price' to be the Rate Per Piece (as per Turn 7 req)
                 $grossTotal = $totalPieces * $price;
 
-                // Discount logic: treat as Discount Per Piece (matching Disc/PC label in UI)
+                // Flat row discount (% or Rs)
                 $curDiscType = $itemDiscTypes[$i] ?? 'amount';
-                // Per user request: Flat discount amount, not per piece
                 $lineDiscAmount = ($curDiscType === 'percent') ? ($grossTotal * $disc / 100) : $disc;
 
                 $lineTotal = max(0, $grossTotal - $lineDiscAmount);
@@ -698,6 +759,14 @@ class PurchaseController extends Controller
                 $freeLooseInput = $request->free_qty_pieces[$i] ?? 0;
                 $freeQtyPieces = $this->parseNotationToPieces($freeQtyInput, $ppb, $curSizeMode, $freeLooseInput);
 
+                $isGstOn = $request->boolean('is_gst_invoice');
+                $rowGstPct = $isGstOn ? (float) ($gstPercents[$i] ?? 0) : 0.0;
+                $rowGst = $isGstOn
+                    ? ($rowGstPct > 0 ? round($lineTotal * ($rowGstPct / 100), 2) : (float) ($gstAmounts[$i] ?? 0))
+                    : 0.0;
+                $rowItPct = $isGstOn ? (float) ($itPercents[$i] ?? 0) : 0.0;
+                $rowAdvPct = $isGstOn ? (float) ($advPercents[$i] ?? 0) : 0.0;
+
                 PurchaseItem::create([
                     'purchase_id' => $purchase->id,
                     'product_id' => $pid,
@@ -705,8 +774,8 @@ class PurchaseController extends Controller
                     'unit' => $unit,
                     'price' => $price,
                     'item_discount' => $disc,
-                    'item_discount_type' => $itemDiscTypes[$i] ?? 'amount',
-                    'qty' => $qtyInput,
+                    'item_discount_type' => $curDiscType,
+                    'qty' => $storedQtyInput,
                     'uom_name' => $uomName,
                     'uom_factor' => $uomFactor,
                     'uom_id' => $uomId,
@@ -719,28 +788,26 @@ class PurchaseController extends Controller
                     'size_mode' => $sizeModes[$i] ?? null,
                     'pieces_per_box' => $ppb,
                     'pieces_per_m2' => $ppm2[$i] ?? 0,
-                    'boxes_qty' => $boxesQtys[$i] ?? 0,
-                    'loose_qty' => $looseQtys[$i] ?? 0,
+                    'boxes_qty' => $storedBoxesQty,
+                    'loose_qty' => $storedLooseQty,
                     'length' => (string) ($lengths[$i] ?? ''),
                     'width' => (string) ($widths[$i] ?? ''),
                     'batch_no' => !empty(trim((string)($lotNos[$i] ?? ''))) ? trim((string)$lotNos[$i]) : null,
                     'mfg_date' => !empty($mfgDates[$i]) ? $mfgDates[$i] : null,
                     'exp_date' => !empty($expDates[$i]) ? $expDates[$i] : null,
-                    'gst_percent' => (float) ($gstPercents[$i] ?? 0),
-                    'gst_amount' => (float) ($gstAmounts[$i] ?? 0),
-                    'it_percent' => (float) ($itPercents[$i] ?? 0),
-                    'adv_tax_percent' => (float) ($advPercents[$i] ?? 0),
+                    'gst_percent' => $rowGstPct,
+                    'gst_amount' => $rowGst,
+                    'it_percent' => $rowItPct,
+                    'adv_tax_percent' => $rowAdvPct,
                 ]);
 
                 $subtotal += $lineTotal;
-                // GST amount comes from the frontend-calculated field (% applied on line subtotal)
-                $rowGst = (float) ($gstAmounts[$i] ?? 0);
                 // WHT is based on the post-discount subtotal; Advance Tax includes GST.
-                $rowWht = $lineTotal * ((float)($itPercents[$i]  ?? 0) / 100);
+                $rowWht = $lineTotal * ($rowItPct / 100);
                 $rowAdv = AdvanceTaxCalculator::amount(
                     $lineTotal,
                     $rowGst,
-                    (float)($advPercents[$i] ?? 0)
+                    $rowAdvPct
                 );
                 $totalGst += $rowGst;
                 $totalWht += $rowWht;
@@ -769,7 +836,7 @@ class PurchaseController extends Controller
             $netAmount     = $invoiceTotal - $totalWht + $totalAdv;
 
             $paidAmount = 0;
-            if ($status !== 'draft' && $request->filled('payment_amount')) {
+            if ($status === 'post' && $request->filled('payment_amount')) {
                 $paidAmount = collect($request->payment_amount)->map(fn ($v) => (float) $v)->sum();
             }
 
@@ -787,7 +854,7 @@ class PurchaseController extends Controller
                 'net_amount'       => $netAmount,
                 'paid_amount'      => $paidAmount,
                 'due_amount'       => $dueAmount,
-                'is_gst_invoice'   => $request->has('is_gst_invoice') ? 1 : 0,
+                'is_gst_invoice'   => $request->boolean('is_gst_invoice') ? 1 : 0,
             ]);
 
             // If NOT draft, run full approval
@@ -831,21 +898,27 @@ class PurchaseController extends Controller
             return $purchase;
         });
 
+        $targetRedirect = ($purchase->status_purchase === 'draft')
+            ? route('purchase.order.index')
+            : route('purchase.grn.index');
+
         if ($request->ajax()) {
             return response()->json([
                 'success' => true,
                 'message' => 'Purchase saved successfully.',
+                'status_purchase' => $purchase->status_purchase,
+                'invoice_no' => $purchase->invoice_no,
                 'invoice_url' => route('purchase.invoice', $purchase->id),
-                'redirect_url' => route('Purchase.home'),
-                'print_preview' => $request->has('print_preview'),
+                'redirect_url' => $targetRedirect,
+                'print_preview' => $request->boolean('print_preview'),
             ]);
         }
 
-        if ($request->has('print_preview')) {
+        if ($request->boolean('print_preview') && $purchase->status_purchase === 'post') {
             return redirect()->route('purchase.invoice', $purchase->id)->with('success', 'Purchase saved successfully.');
         }
 
-        return redirect()->route('Purchase.home')->with('success', 'Purchase saved successfully.');
+        return redirect()->to($targetRedirect)->with('success', 'Purchase saved successfully.');
     }
 
     // public function store(Request $request)
@@ -1279,7 +1352,7 @@ class PurchaseController extends Controller
             'price' => 'array',
             'price.*' => 'nullable|required_with:product_id.*|numeric|min:0',
             'unit' => 'array',
-            'unit.*' => 'nullable|required_with:product_id.*|string',
+            'unit.*' => 'nullable|string',
             'item_discount.*' => 'nullable|numeric|min:0',
             'uom_id' => 'array',
             'uom_id.*' => 'nullable|exists:product_uoms,id',
@@ -2242,7 +2315,8 @@ class PurchaseController extends Controller
         $ppb = $ppb > 0 ? (float) $ppb : 1.0;
         $looseQty = (float) ($looseQty ?? 0);
         
-        $qtyStr = rtrim(rtrim((string) $qty, '0'), '.');
+        $rawQtyStr = trim((string) $qty);
+        $qtyStr = str_contains($rawQtyStr, '.') ? rtrim(rtrim($rawQtyStr, '0'), '.') : $rawQtyStr;
         
         if ($sizeMode === 'by_size') {
             return (float) $qty + $looseQty;

@@ -416,22 +416,25 @@
                 <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
                 <link href="https://cdn.jsdelivr.net/npm/select2@4.1.0-rc.0/dist/css/select2.min.css" rel="stylesheet" />
 
+                @php
+                    $isSoRecord = ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'in_delivery', 'delivered', 'booked']));
+                @endphp
                 <form id="saleForm" action="{{ route('sales.store') }}" method="POST">
                     @csrf
-                    <input type="hidden" name="action" id="action" value="post">
+                    <input type="hidden" name="action" id="action" value="{{ $isSoRecord ? 'save_only' : 'post' }}">
                     <input type="hidden" name="draft_id" id="draft_id_input" value="{{ $sale->id }}">
-                    <input type="hidden" name="mode" value="{{ ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'booked'])) ? 'so' : 'sin' }}">
+                    <input type="hidden" name="mode" id="sale_mode_input" value="{{ $isSoRecord ? 'so' : 'sin' }}">
 
                     <!-- Page Header Top -->
                     <div class="d-flex justify-content-between align-items-center mb-4">
                         <div>
                             <h1 class="page-title"><i class="bi bi-pencil-square me-2 text-primary"></i>
-                                Edit {{ ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'booked'])) ? 'Sale Order' : 'Sale Invoice Note' }}
+                                Edit {{ $isSoRecord ? 'Sale Order' : 'Sale Invoice Note' }}
                             </h1>
                             <p class="page-subtitle mb-0">Modify existing outward stock record #{{ $sale->invoice_no }}</p>
                         </div>
                         <div class="d-flex gap-3">
-                            <a href="{{ route('sale.receipt.index') }}" class="btn-erp btn-erp-secondary">
+                            <a href="{{ $isSoRecord ? route('sale.order.index') : route('sale.receipt.index') }}" class="btn-erp btn-erp-secondary">
                                 <i class="bi bi-arrow-left"></i> Back to Registry
                             </a>
                         </div>
@@ -458,7 +461,7 @@
                                                     </td>
                                                 </tr>
                                                 <tr>
-                                                    <td class="compact-lbl compact-td">SALE INVC #</td>
+                                                    <td class="compact-lbl compact-td">{{ $isSoRecord ? 'SALE ORDER #' : 'SALE INVC #' }}</td>
                                                     <td class="text-secondary fw-bold compact-td" style="width: 35%;">
                                                         <input type="text" name="invoice_no" readonly value="{{ $sale->invoice_no }}"
                                                             class="bg-transparent border-0 text-secondary p-0 w-100 fw-bold" style="outline: none;">
@@ -471,11 +474,11 @@
                                                 <tr>
                                                     <td class="compact-lbl compact-td">ORDER DATE :</td>
                                                     <td class="compact-td">
-                                                        <input type="date" name="purchase_date" value="{{ $sale->sale_date }}" class="compact-input shadow-sm text-secondary" style="max-width: 200px;">
+                                                        <input type="date" name="purchase_date" value="{{ $sale->sale_date ? \Carbon\Carbon::parse($sale->sale_date)->format('Y-m-d') : '' }}" class="compact-input shadow-sm text-secondary" style="max-width: 200px;">
                                                     </td>
-                                                    <td class="compact-lbl text-end compact-td">ORDER #</td>
+                                                    <td class="compact-lbl text-end compact-td">DC DATE :</td>
                                                     <td class="compact-td">
-                                                        <input type="text" name="order_no" value="{{ $sale->order_no }}" class="compact-input shadow-sm">
+                                                        <input type="date" name="dc_date" value="{{ $sale->dc_date ? \Carbon\Carbon::parse($sale->dc_date)->format('Y-m-d') : '' }}" class="compact-input shadow-sm text-secondary">
                                                     </td>
                                                 </tr>
                                                 <tr>
@@ -485,19 +488,28 @@
                                                     </td>
                                                     <td class="compact-lbl text-end compact-td">SO DATE :</td>
                                                     <td class="compact-td">
-                                                        <input type="date" name="so_date" value="{{ $sale->so_date }}" class="compact-input shadow-sm text-secondary">
+                                                        <input type="date" name="so_date" value="{{ $sale->so_date ? \Carbon\Carbon::parse($sale->so_date)->format('Y-m-d') : '' }}" class="compact-input shadow-sm text-secondary">
                                                     </td>
                                                 </tr>
                                                 <tr>
-                                                    <td class="compact-lbl compact-td">PROJECT :</td>
+                                                    <td class="compact-lbl compact-td">ORDER #</td>
                                                     <td class="compact-td">
-                                                        <select name="project" class="compact-select text-secondary shadow-sm">
-                                                            <option value="">(N/A)</option>
-                                                        </select>
+                                                        <input type="text" name="order_no" value="{{ $sale->order_no }}" class="compact-input shadow-sm">
                                                     </td>
                                                     <td class="compact-lbl text-end compact-td">JOB # / REF</td>
                                                     <td class="compact-td">
                                                         <input type="text" name="reference" value="{{ $sale->reference }}" class="compact-input shadow-sm">
+                                                    </td>
+                                                </tr>
+                                                <tr>
+                                                    <td class="compact-lbl compact-td">PROJECT :</td>
+                                                    <td class="compact-td" colspan="3">
+                                                        <select name="project" class="compact-select text-secondary shadow-sm" style="max-width: 200px;">
+                                                            <option value="">(N/A)</option>
+                                                        </select>
+                                                        @if($sale->credit_days)
+                                                            <input type="hidden" name="credit_days" value="{{ $sale->credit_days }}">
+                                                        @endif
                                                     </td>
                                                 </tr>
                                             </tbody>
@@ -507,6 +519,12 @@
 
                                 <div class="col-lg-4">
                                     <div class="bg-white border rounded p-3 shadow-sm h-100 d-flex flex-column">
+                                        @php
+                                            $officerDisplayName = $sale->employee
+                                                ? trim(($sale->employee->first_name ?? '') . ' ' . ($sale->employee->last_name ?? ''))
+                                                : '';
+                                            $defaultWhId = $sale->items->first()->warehouse_id ?? (isset($warehouse) && $warehouse->first() ? $warehouse->first()->id : 1);
+                                        @endphp
                                         <div class="form-group mb-3">
                                             <label class="form-label" style="font-size: 11px;">CUSTOMER ACCOUNT</label>
                                             <div class="input-group shadow-sm">
@@ -515,6 +533,7 @@
                                                 </button>
                                                 <input type="hidden" name="customer" id="customer_id" value="{{ $sale->customer_id }}">
                                                 <input type="text" id="customer_name_display" class="form-control border-start-0 ps-0 fw-bold bg-white text-dark" readonly
+                                                    style="cursor: pointer;" data-toggle="modal" data-target="#customerModal"
                                                     value="{{ $sale->customer_relation->customer_name ?? 'Select Customer' }}">
                                             </div>
                                         </div>
@@ -527,7 +546,8 @@
                                                 </button>
                                                 <input type="hidden" name="sales_officer_id" id="sales_officer_id" value="{{ $sale->employee_id }}">
                                                 <input type="text" id="sales_officer_display" class="form-control border-start-0 ps-0 fw-bold bg-white text-dark" readonly
-                                                    value="{{ $sale->employee->full_name ?? 'Select Sales Officer' }}">
+                                                    style="cursor: pointer;" data-toggle="modal" data-target="#officerModal"
+                                                    value="{{ $officerDisplayName ?: 'Select Sales Officer' }}">
                                             </div>
                                         </div>
 
@@ -551,14 +571,14 @@
                                                 <label class="form-check-label fw-bold text-dark compact-lbl" for="gst_invoice">GST INVOICE</label>
                                             </div>
                                             <div class="form-check form-switch d-flex align-items-center gap-2 mb-0">
-                                                <input class="form-check-input mt-0" type="checkbox" id="enable_hs_code" name="enable_hs_code" checked style="width: 2.2em; height: 1.1em; cursor:pointer;">
+                                                <input class="form-check-input mt-0" type="checkbox" id="enable_hs_code" name="enable_hs_code" value="1" {{ ($sale->enable_hs_code ?? 1) ? 'checked' : '' }} style="width: 2.2em; height: 1.1em; cursor:pointer;">
                                                 <label class="form-check-label fw-bold text-dark compact-lbl" for="enable_hs_code">ENABLE HS CODE</label>
                                             </div>
                                             <div class="text-muted mt-2" style="font-size: 11px; font-weight: 600;">
-                                                STATUS: <span class="text-danger">DRAFT / UN-POSTED</span>
+                                                STATUS: <span class="text-danger">{{ strtoupper($sale->sale_status ?? 'DRAFT / UN-POSTED') }}</span>
                                             </div>
                                         </div>
-                                        <input type="hidden" id="warehouse_id_header" value="1">
+                                        <input type="hidden" id="warehouse_id_header" value="{{ $defaultWhId }}">
                                     </div>
                                 </div>
                             </div>
@@ -605,36 +625,116 @@
                                         @foreach($sale->items as $index => $item)
                                             @php
                                                 $prod = $item->product;
-                                                $ppb = $item->pieces_per_box > 0 ? $item->pieces_per_box : ($prod->pieces_per_box > 0 ? $prod->pieces_per_box : 1);
+                                                $ppb = (int) (
+                                                    ($item->uom_factor ?? 0) > 0
+                                                        ? $item->uom_factor
+                                                        : (($item->uom && ($item->uom->pieces_per_box ?? 0) > 0)
+                                                            ? $item->uom->pieces_per_box
+                                                            : (($prod && ($prod->pieces_per_box ?? 0) > 0) ? $prod->pieces_per_box : 1))
+                                                );
+                                                if ($ppb <= 0) $ppb = 1;
                                                 $sizeMode = $item->size_mode ?? ($prod->size_mode ?? 'by_cartons');
-                                                
-                                                // Format Qty: Boxes.Pieces
-                                                $boxes = floor($item->total_pieces / $ppb);
-                                                $remPieces = $item->total_pieces % $ppb;
-                                                $qtyDisp = ($remPieces > 0) ? "$boxes.$remPieces" : $boxes;
 
-                                                $freeTotal = $item->free_total_pieces ?? 0;
+                                                $totalPcsInt = (int) round((float) ($item->total_pieces ?? 0));
+                                                $boxes = intdiv($totalPcsInt, $ppb);
+                                                $remPieces = $totalPcsInt % $ppb;
+                                                $freeTotal = (float) ($item->free_total_pieces ?? 0);
+
+                                                // Accurate discount mode restoration (zero rounding drift)
+                                                $rowGrossVal = $totalPcsInt * (float) ($item->price ?? 0);
+                                                $discAmtVal = (float) ($item->discount_amount ?? 0);
+                                                $discPctVal = (float) ($item->discount_percent ?? 0);
+                                                $usePercentDisc = false;
+                                                if ($discAmtVal > 0 && $discPctVal > 0 && $rowGrossVal > 0) {
+                                                    $fromPct = round($rowGrossVal * ($discPctVal / 100), 2);
+                                                    if (abs($fromPct - round($discAmtVal, 2)) < 0.01 && fmod($discPctVal * 100, 1) == 0.0) {
+                                                        $usePercentDisc = true;
+                                                    }
+                                                }
+                                                $discInputType = $usePercentDisc ? 'percent' : 'amount';
+                                                $discInputVal  = $usePercentDisc ? $discPctVal : round($discAmtVal, 2);
+
+                                                $rowSubVal = max(0, $rowGrossVal - $discAmtVal);
+                                                $meta = $itemMeta[$item->id] ?? [
+                                                    'batch_id'    => null,
+                                                    'lot_number'  => '',
+                                                    'exp_date'    => '',
+                                                    'dc_item_ids' => '',
+                                                ];
+                                                $rowBatches = $productBatchesMap[$item->product_id] ?? [];
+
+                                                // Build packing options for this product while guaranteeing saved UOM/factor is selected
+                                                $packingsList = ($prod && $prod->packings) ? $prod->packings : collect();
+                                                $matchedPacking = false;
+                                                $packingOpts = [];
+                                                $seenFactors = [];
+                                                foreach ($packingsList as $pkg) {
+                                                    $f = (int) ($pkg->pieces_per_box ?: 1);
+                                                    if ($f <= 1 && !empty($pkg->name) && preg_match('/1[xX](\d+)/', $pkg->name, $m)) {
+                                                        $f = (int) $m[1];
+                                                    }
+                                                    if ($f <= 1 && $prod && ($prod->pieces_per_box ?? 1) > 1) {
+                                                        $f = (int) $prod->pieces_per_box;
+                                                    }
+                                                    $isSelected = false;
+                                                    if ($item->uom_id && (int) $item->uom_id === (int) $pkg->id) {
+                                                        $isSelected = true;
+                                                        $matchedPacking = true;
+                                                        $f = $ppb;
+                                                    } elseif (!$item->uom_id && !$matchedPacking && $f === $ppb) {
+                                                        $isSelected = true;
+                                                        $matchedPacking = true;
+                                                    }
+                                                    if (isset($seenFactors[$f]) && !$isSelected) {
+                                                        continue;
+                                                    }
+                                                    $seenFactors[$f] = true;
+                                                    $packingOpts[] = [
+                                                        'id'       => $pkg->id,
+                                                        'name'     => $pkg->name ?: ($f > 1 ? '1x' . $f : 'Piece'),
+                                                        'ppb'      => $f,
+                                                        'price'    => (float) ($pkg->sale_price ?? 0),
+                                                        'selected' => $isSelected,
+                                                    ];
+                                                }
+                                                if (!$matchedPacking) {
+                                                    $fallbackLabel = ($item->uom_name && !is_numeric($item->uom_name))
+                                                        ? $item->uom_name
+                                                        : ($ppb > 1 ? '1x' . $ppb : ($prod->unit->name ?? 'Piece'));
+                                                    array_unshift($packingOpts, [
+                                                        'id'       => $item->uom_id ?? '',
+                                                        'name'     => $fallbackLabel,
+                                                        'ppb'      => $ppb,
+                                                        'price'    => (float) ($item->price ?? 0),
+                                                        'selected' => true,
+                                                    ]);
+                                                }
                                             @endphp
                                             <tr class="item-row">
                                                 <td>
                                                     <input type="hidden" name="product_id[]" class="item-id" value="{{ $item->product_id }}">
-                                                    <input type="hidden" name="warehouse_id[]" class="item-warehouse row-input" value="{{ $item->warehouse_id }}">
-                                                    <input type="text" name="item_code[]" class="form-control bg-transparent border-0 px-0 item-code" readonly value="{{ $prod->item_code }}">
+                                                    <input type="hidden" name="warehouse_id[]" class="item-warehouse row-warehouse-id row-input" value="{{ $item->warehouse_id ?: $defaultWhId }}">
+                                                    <input type="hidden" name="dc_item_id[]" class="dc-item-id" value="{{ $meta['dc_item_ids'] ?? '' }}">
+                                                    <input type="text" name="item_code[]" class="form-control bg-transparent border-0 px-0 item-code" readonly value="{{ $prod->item_code ?? '' }}">
                                                 </td>
                                                 <td class="hs-code-col">
-                                                    <input type="text" name="hs_code[]" class="form-control bg-transparent border-0 px-0 item-hs-code" readonly value="{{ $item->hs_code }}">
+                                                    <input type="text" name="hs_code[]" class="form-control bg-transparent border-0 px-0 item-hs-code hs-code" readonly value="{{ $item->hs_code ?: ($prod->hs_code ?? '') }}">
                                                 </td>
                                                 <td style="font-weight:600; color:#334155;">
-                                                    <input type="hidden" name="item_name[]" class="item-name" value="{{ $prod->item_name }}">
+                                                    <input type="hidden" name="item_name[]" class="item-name" value="{{ $prod->item_name ?? $item->product_name }}">
                                                     <button type="button" class="product-select-btn has-value">
-                                                        {{ $prod->item_name }} <br>
-                                                        <small class="text-muted" style="font-size:0.7rem; font-weight:400;">{{ $prod->item_code }}</small>
+                                                        {{ $prod->item_name ?? $item->product_name }} <br>
+                                                        <small class="text-muted" style="font-size:0.7rem; font-weight:400;">{{ $prod->item_code ?? '' }}</small>
                                                         <span class="psm-btn-arrow">&#9660;</span>
                                                     </button>
                                                 </td>
                                                 <td>
                                                     <select name="pieces_per_box[]" class="form-select packing-select" style="min-width:130px;">
-                                                        <option value="{{ $item->uom_id }}" data-factor="{{ $ppb }}" selected>{{ $ppb > 1 ? '1x' . (int)$ppb : $item->uom_name }}</option>
+                                                        @foreach($packingOpts as $popt)
+                                                            <option value="{{ $popt['id'] }}" data-ppb="{{ $popt['ppb'] }}" data-factor="{{ $popt['ppb'] }}" data-price="{{ $popt['price'] }}" {{ $popt['selected'] ? 'selected' : '' }}>
+                                                                {{ $popt['name'] }}
+                                                            </option>
+                                                        @endforeach
                                                     </select>
                                                     <input type="hidden" name="packing_id[]" class="packing-id" value="{{ $item->uom_id }}">
                                                     <input type="hidden" name="uom_id[]" class="uom-id" value="{{ $item->uom_id }}">
@@ -650,12 +750,12 @@
                                                 <td><input type="number" step="0.01" name="price[]" class="form-control price text-end row-input" value="{{ $item->price }}"></td>
                                                 <td>
                                                     <div class="input-group input-group-sm">
-                                                        <input type="hidden" name="item_disc_type[]" class="item-disc-type" value="percent">
-                                                        <input type="number" step="0.01" name="item_disc[]" class="form-control item_disc text-end row-input" value="{{ $item->discount_percent }}">
-                                                        <button class="btn btn-outline-info toggle-type" type="button" data-type="percent">%</button>
+                                                        <input type="hidden" name="item_disc_type[]" class="item-disc-type" value="{{ $discInputType }}">
+                                                        <input type="number" step="0.01" name="item_disc[]" class="form-control item_disc text-end row-input" value="{{ $discInputVal }}">
+                                                        <button class="btn {{ $discInputType === 'percent' ? 'btn-outline-info' : 'btn-outline-secondary' }} toggle-type" type="button" data-type="{{ $discInputType }}">{{ $discInputType === 'percent' ? '%' : 'Rs' }}</button>
                                                     </div>
                                                 </td>
-                                                <td><input type="text" name="sub_total[]" class="form-control row-sub-total text-end" readonly value="{{ $item->total }}"></td>
+                                                <td><input type="text" name="sub_total[]" class="form-control row-sub-total text-end" readonly value="{{ number_format($rowSubVal, 2, '.', '') }}"></td>
                                                 <td>
                                                     <div class="input-group input-group-sm">
                                                         <input type="number" step="0.01" name="gst[]" class="form-control gst text-end row-input" value="{{ $item->gst_percent ?? 0 }}">
@@ -664,18 +764,30 @@
                                                     <input type="hidden" name="gst_amount[]" class="gst-amount-row" value="{{ $item->gst_amount ?? 0 }}">
                                                 </td>
                                                 <td><input type="number" step="0.01" name="inc_tax[]" class="form-control inc-tax text-end row-input" value="{{ $item->inc_tax ?? 0 }}"></td>
-                                                <td><input type="number" step="0.01" name="adv_tax[]" class="form-control adv-tax text-end row-input" value="{{ $item->adv_tax ?? 0 }}"></td>
-                                                <td><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ $item->total + ($item->gst_amount ?? 0) + ($item->incTax ?? 0) + ($item->advTax ?? 0) }}"></td>
+                                                <td>
+                                                    <div class="input-group input-group-sm" style="min-width: 90px;">
+                                                        <input type="hidden" name="adv_tax_type[]" class="adv-tax-type" value="percent">
+                                                        <input type="number" step="0.01" name="adv_tax[]" class="form-control adv-tax text-end row-input" value="{{ $item->adv_tax ?? 0 }}">
+                                                        <button class="btn btn-outline-info toggle-adv-tax-type" type="button" data-type="percent" style="padding: 2px 5px; font-size: 0.72rem;">%</button>
+                                                    </div>
+                                                </td>
+                                                <td><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ number_format((float)$item->total, 2, '.', '') }}"></td>
                                                 @if ($sale->sale_status != 'booked')
                                                     <td>
-                                                        <select name="batch_id[]" class="form-select batch-select2 row-input" style="width:100%">
+                                                        <select name="batch_id[]" class="form-select batch-select2 row-input" style="width:100%" data-selected-batch="{{ $meta['batch_id'] ?? '' }}">
                                                             <option value="">Auto (FEFO)</option>
-                                                            @if($item->batch_id)
-                                                                <option value="{{ $item->batch_id }}" selected>{{ $item->batch_relation->batch_number ?? 'B-'.$item->batch_id }}</option>
-                                                            @endif
+                                                            @foreach($rowBatches as $b)
+                                                                <option value="{{ $b['id'] }}"
+                                                                    data-lot="{{ $b['batch_number'] }}"
+                                                                    data-exp="{{ $b['exp_date'] }}"
+                                                                    data-qty="{{ $b['qty_remaining'] }}"
+                                                                    {{ (int)($meta['batch_id'] ?? 0) === (int)$b['id'] ? 'selected' : '' }}>
+                                                                    {{ $b['label'] }}
+                                                                </option>
+                                                            @endforeach
                                                         </select>
                                                     </td>
-                                                    <td><input type="text" name="lot_no[]" class="form-control text-center row-input lot-no-display" value="{{ $item->batch_relation->batch_number ?? '' }}" readonly></td>
+                                                    <td><input type="text" name="lot_no[]" class="form-control text-center row-input lot-no-display" value="{{ $meta['lot_number'] ?? '' }}" placeholder="Auto" readonly></td>
                                                 @endif
                                                 <td><input type="text" name="cost_per_pc[]" class="form-control row-cost-pc text-end" readonly></td>
                                                 <td style="text-align:center;">
@@ -751,10 +863,15 @@
                                                     </select>
                                                 </div>
                                                 <div class="input-group" style="max-width:180px;">
+                                                    <span class="input-group-text bg-light fw-bold">Rs.</span>
                                                     <input type="number" class="form-control text-end payment-amount" name="payment_amount[]" placeholder="0.00">
                                                 </div>
                                                 <button type="button" class="btn btn-erp-primary rounded px-3" id="btnAddPayment"><i class="bi bi-plus-lg"></i> Add</button>
                                             </div>
+                                        </div>
+                                        <div class="mt-3 p-3 bg-light rounded-3 d-inline-block border">
+                                            <span class="text-muted fw-bold me-3">Total Applied Payment:</span>
+                                            <span class="fw-bold text-success fs-5" id="totalPaid">Rs. 0.00</span>
                                         </div>
                                     @endif
                                 </div>
@@ -809,24 +926,30 @@
                                     </div>
                                     <div class="summary-row py-2">
                                         <span class="summary-label">Freight Charges</span>
-                                        <input type="number" step="0.01" class="form-control form-control-sm text-end w-50 input_summary" name="freight_charges" id="sum_freight" value="{{ $sale->freight_charges ?? 0 }}">
+                                        <input type="number" step="0.01" class="form-control form-control-sm text-end w-50 input_summary" name="freight_charges" id="sum_freight" value="{{ (float)($sale->total_freight ?? 0) }}">
                                     </div>
                                     <div class="summary-row py-2">
-                                        <span class="summary-label">Expenses</span>
-                                        <input type="number" step="0.01" class="form-control form-control-sm text-end w-50 input_summary" name="extra_cost" id="sum_expense" value="{{ $sale->extra_cost ?? 0 }}">
+                                        <span class="summary-label">Bilti Expenses</span>
+                                        <input type="number" step="0.01" class="form-control form-control-sm text-end w-50 input_summary" name="extra_cost" id="sum_expense" value="{{ (float)($sale->total_expense ?? 0) }}">
                                     </div>
                                     <div class="summary-total-row d-flex justify-content-between align-items-center">
                                         <span class="summary-total-label">NET PAYABLE</span>
                                         <input type="text" name="total_net" id="final_net_total" class="bg-transparent border-0 text-end summary-total-value w-50" readonly value="{{ number_format($sale->total_net, 2) }}">
                                     </div>
+                                    <div class="summary-row py-2 mt-2">
+                                        <span class="summary-label">Amount in Words</span>
+                                        <input type="text" name="total_amount_Words" id="amountInWords" class="form-control form-control-sm text-end w-75 bg-transparent border-0 fw-bold" readonly tabindex="-1" value="{{ $sale->total_amount_Words }}">
+                                    </div>
                                     
                                     <div class="mt-4 d-flex flex-column gap-2">
-                                        <button type="button" id="btnSaveOnly" class="btn-sale-action btn-sale-draft">
-                                            <i class="bi bi-save fs-6"></i> Update Draft
+                                        <button type="button" id="btnSaveOnly" class="btn-sale-action {{ $isSoRecord ? 'btn-sale-confirm' : 'btn-sale-draft' }}">
+                                            <i class="bi bi-save fs-6"></i> {{ $isSoRecord ? 'Update Sale Order' : 'Update Draft SIN' }}
                                         </button>
-                                        <button type="button" id="btnConfirm" class="btn-sale-action btn-sale-confirm">
-                                            <i class="bi bi-check2-circle fs-6"></i> Confirm & Post SIN
-                                        </button>
+                                        @if(!$isSoRecord)
+                                            <button type="button" id="btnConfirm" class="btn-sale-action btn-sale-confirm">
+                                                <i class="bi bi-check2-circle fs-6"></i> Confirm & Post SIN
+                                            </button>
+                                        @endif
                                     </div>
                                 </div>
                             </div>
@@ -877,9 +1000,34 @@
                 return { total_pieces, boxes, pieces };
             }
 
+            function numberToWords(numVal) {
+                var nVal = Math.max(0, Math.round(numVal || 0));
+                if (nVal === 0) return 'ZERO RUPEES ONLY';
+                var a = ['', 'one ', 'two ', 'three ', 'four ', 'five ', 'six ', 'seven ', 'eight ', 'nine ', 'ten ', 'eleven ', 'twelve ', 'thirteen ', 'fourteen ', 'fifteen ', 'sixteen ', 'seventeen ', 'eighteen ', 'nineteen '];
+                var b = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+                var strNum = nVal.toString();
+                if (strNum.length > 9) return 'OVERFLOW';
+                var n = ('000000000' + strNum).substr(-9).match(/^(\d{2})(\d{2})(\d{2})(\d{1})(\d{2})$/);
+                if (!n) return '';
+                var str = '';
+                str += (n[1] != 0) ? (a[Number(n[1])] || b[n[1][0]] + ' ' + a[n[1][1]]) + 'crore ' : '';
+                str += (n[2] != 0) ? (a[Number(n[2])] || b[n[2][0]] + ' ' + a[n[2][1]]) + 'lakh ' : '';
+                str += (n[3] != 0) ? (a[Number(n[3])] || b[n[3][0]] + ' ' + a[n[3][1]]) + 'thousand ' : '';
+                str += (n[4] != 0) ? (a[Number(n[4])] || b[n[4][0]] + ' ' + a[n[4][1]]) + 'hundred ' : '';
+                str += (n[5] != 0) ? ((str != '') ? 'and ' : '') + (a[Number(n[5])] || b[n[5][0]] + ' ' + a[n[5][1]]) : '';
+                return str.trim().toUpperCase() + ' RUPEES ONLY';
+            }
+
+            function calcTotalPaid() {
+                let total = 0;
+                $('.payment-amount').each(function() {
+                    total += parseFloat($(this).val()) || 0;
+                });
+                $('#totalPaid').text('Rs. ' + total.toFixed(2));
+            }
+
             function recalcRow($row) {
-                const pack = parseFloat($row.find('.item_uom_factor').val()) || 1;
-                const sizeMode = $row.find('.size-mode').val() || 'by_cartons';
+                const pack = parseFloat($row.find('.item_uom_factor').val()) || parseFloat($row.find('.item-uom').val()) || 1;
                 const price = num($row.find('.price').val());
                 const discVal = num($row.find('.item_disc').val());
                 const discType = $row.find('.item-disc-type').val() || 'amount';
@@ -888,7 +1036,6 @@
                 let boxes = num($row.find('.quantity').val());
                 let loose = num($row.find('.loose_pieces').val());
                 let total_pieces = (boxes * pack) + loose;
-
                 let total_free_pieces = num($row.find('.free_loose_pieces').val());
 
                 $row.data('total-pieces', total_pieces);
@@ -898,31 +1045,33 @@
                 let line_disc = (discType === 'percent') ? (line_gross * discVal / 100) : discVal;
                 let subTotal = Math.max(0, line_gross - line_disc);
 
-                const gstAmt = subTotal * (gstRate / 100);   // GST: ADDED
-                // inc-tax and adv-tax are now percentages (standardized)
+                const gstAmt = subTotal * (gstRate / 100);
                 const incTaxPct = num($row.find('.inc-tax').val());
-                const advTaxPct = num($row.find('.adv-tax').val());
-                const advTaxAmt = (subTotal + gstAmt) * (advTaxPct / 100); // Adv: ADDED
-                const incTaxAmt = (subTotal + gstAmt + advTaxAmt) * (incTaxPct / 100); // WHT: DEDUCTED after GST & Adv
+                const advTaxVal = num($row.find('.adv-tax').val());
+                const advTaxType = $row.find('.adv-tax-type').val() || 'percent';
+                const advTaxAmt = (advTaxType === 'percent') ? ((subTotal + gstAmt) * (advTaxVal / 100)) : advTaxVal;
+                const incTaxAmt = (subTotal + gstAmt + advTaxAmt) * (incTaxPct / 100);
                 const netTotal = subTotal + gstAmt + advTaxAmt - incTaxAmt;
 
-                                $row.find('.gst-amount-row').val(gstAmt.toFixed(2));
+                $row.find('.gst-amount-row').val(gstAmt.toFixed(2));
                 $row.find('.row-sub-total').val(subTotal.toFixed(2));
                 $row.find('.row-net-total').val(netTotal.toFixed(2));
+
+                const totalQty = total_pieces + total_free_pieces;
+                $row.find('.row-cost-pc').val(totalQty > 0 ? (netTotal / totalQty).toFixed(2) : '0.00');
             }
 
             function recalcSummary() {
                 let gross = 0, totalRowDisc = 0, totalGstAmt = 0, sumRowSub = 0;
                 let totalIncTax = 0, totalAdvTax = 0;
                 let totalPieces = 0;
-                let boxCount = 0, pieceCount = 0;
 
                 $('#saleItems tr').each(function() {
                     const $r = $(this);
                     recalcRow($r);
                     
                     const price = num($r.find('.price').val());
-                    const pack = parseFloat($r.find('.item_uom_factor').val()) || 1;
+                    const pack = parseFloat($r.find('.item_uom_factor').val()) || parseFloat($r.find('.item-uom').val()) || 1;
                     
                     let boxes = num($r.find('.quantity').val());
                     let loose = num($r.find('.loose_pieces').val());
@@ -939,15 +1088,15 @@
                     totalRowDisc += rowDisc;
                     sumRowSub += sub;
                     totalGstAmt += num($r.find('.gst-amount-row').val());
-                    // WHT and Adv are now percentages — compute amounts from row subtotal
+
                     const rSub = num($r.find('.row-sub-total').val());
                     const rGst = num($r.find('.gst-amount-row').val());
-                    const rAdvTax = (rSub + rGst) * (num($r.find('.adv-tax').val()) / 100);
+                    const advVal = num($r.find('.adv-tax').val());
+                    const advType = $r.find('.adv-tax-type').val() || 'percent';
+                    const rAdvTax = (advType === 'percent') ? ((rSub + rGst) * (advVal / 100)) : advVal;
                     totalAdvTax += rAdvTax;
                     totalIncTax += (rSub + rGst + rAdvTax) * (num($r.find('.inc-tax').val()) / 100);
                     totalPieces += total_pieces;
-                    boxCount += boxes;
-                    pieceCount += loose;
                 });
                 
                 $('#summary_total_qty').text(totalPieces + ' Pcs');
@@ -967,19 +1116,47 @@
                 const sumFreight  = num($('#sum_freight').val());
                 const sumExpense  = num($('#sum_expense').val());
 
-                // Pakistan Standard:
-                // Invoice Total = (summarySub + freight + expense) + GST
-                // Net Payable = Invoice Total - WHT + Adv
                 const gstBase     = summarySub + sumFreight + sumExpense;
                 const invoiceTotal = gstBase + totalGstAmt;
                 let finalNet       = invoiceTotal - totalIncTax + totalAdvTax;
                 $('#invoice_total').val(invoiceTotal.toFixed(2));
                 $('#final_net_total').val(finalNet.toFixed(2));
+                $('#amountInWords').val(numberToWords(finalNet));
+            }
+
+            function loadBatches($row, productId, selectedBatchId = null) {
+                const warehouseId = $row.find('.row-warehouse-id').val() || $row.find('.item-warehouse').val() || $('#warehouse_id_header').val();
+                const $batchSelect = $row.find('.batch-select2');
+                if (!$batchSelect.length) return;
+
+                const isSoMode = "{{ $isSoRecord ? '1' : '' }}" === '1';
+                $batchSelect.find('option:not(:first)').remove();
+                if (!productId) return;
+
+                let params = { warehouse_id: warehouseId };
+                if (isSoMode) params.include_empty = 1;
+                if (selectedBatchId) params.selected_batch_id = selectedBatchId;
+
+                $.get("{{ route('batches.for.product', ':id') }}".replace(':id', productId), params, function(batches) {
+                    batches.forEach(function(batch) {
+                        $batchSelect.append(`<option value="${batch.id}"
+                            data-lot="${batch.batch_number || ''}"
+                            data-exp="${batch.exp_date || ''}"
+                            data-qty="${batch.qty_remaining}">
+                            ${batch.label}
+                        </option>`);
+                    });
+
+                    if (selectedBatchId) {
+                        $batchSelect.val(String(selectedBatchId)).trigger('change');
+                    }
+                });
             }
 
             function addBlankRow() {
-                const isSoMode = "{{ ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'booked'])) ? '1' : '' }}";
-                let batchHtml = !isSoMode ? `
+                const isBooked = "{{ $sale->sale_status === 'booked' ? '1' : '' }}" === '1';
+                const defaultWh = $('#warehouse_id_header').val() || '1';
+                let batchHtml = !isBooked ? `
                     <td><select name="batch_id[]" class="form-select batch-select2 row-input" style="width:100%"><option value="">Auto (FEFO)</option></select></td>
                     <td><input type="text" name="lot_no[]" class="form-control text-center row-input lot-no-display" placeholder="Auto" readonly></td>
                 ` : '';
@@ -988,27 +1165,28 @@
                     <tr class="item-row">
                         <td>
                             <input type="hidden" name="product_id[]" class="item-id">
-                            <input type="hidden" name="warehouse_id[]" class="item-warehouse" value="1">
+                            <input type="hidden" name="warehouse_id[]" class="item-warehouse row-warehouse-id" value="${defaultWh}">
+                            <input type="hidden" name="dc_item_id[]" class="dc-item-id" value="">
                             <input type="text" name="item_code[]" class="form-control bg-transparent border-0 px-0 item-code" readonly>
                         </td>
-                        <td class="hs-code-col"><input type="text" name="hs_code[]" class="form-control bg-transparent border-0 px-0 item-hs-code" readonly></td>
+                        <td class="hs-code-col"><input type="text" name="hs_code[]" class="form-control bg-transparent border-0 px-0 item-hs-code hs-code" readonly></td>
                         <td style="font-weight:600;">
                             <input type="hidden" name="item_name[]" class="item-name">
                             <button type="button" class="product-select-btn">Select Product <span class="psm-btn-arrow">&#9660;</span></button>
                         </td>
-                        <td><select name="pieces_per_box[]" class="form-select packing-select row-input"><option value="">Select</option></select>
+                        <td><select name="pieces_per_box[]" class="form-select packing-select row-input" style="min-width:130px;"><option value="">Select</option></select>
                             <input type="hidden" name="packing_id[]" class="packing-id"><input type="hidden" name="uom_id[]" class="uom-id">
                             <input type="hidden" name="item_uom_factor[]" class="item_uom_factor" value="1"><input type="hidden" name="size_mode[]" class="size-mode" value="by_cartons"></td>
-                        <td><input type="number" name="pcs_per_box_display[]" class="form-control text-center item-uom" value="1" readonly style="width:60px;"></td>
-                        <td><input type="number" name="qty[]" class="form-control quantity text-end fw-bold row-input" value="1"></td>
+                        <td class="text-center"><input type="number" name="pcs_per_box_display[]" class="form-control text-center item-uom" value="1" readonly style="width:60px; background:#f8fafc;"></td>
+                        <td><input type="number" name="qty[]" class="form-control quantity text-end fw-bold row-input" style="background:#eff6ff;" value="1"></td>
                         <td><input type="number" name="loose_pieces[]" class="form-control loose_pieces text-end row-input" value="0"></td>
                         <td><input type="number" name="free_loose_pieces[]" class="form-control free_loose_pieces text-end row-input" value="0"></td>
                         <td><input type="number" step="0.01" name="price[]" class="form-control price text-end row-input" value="0"></td>
-                        <td><div class="input-group input-group-sm"><input type="hidden" name="item_disc_type[]" class="item-disc-type" value="percent"><input type="number" step="0.01" name="item_disc[]" class="form-control item_disc text-end row-input" value="0"><button class="btn btn-outline-info toggle-type" type="button" data-type="percent">%</button></div></td>
+                        <td><div class="input-group input-group-sm"><input type="hidden" name="item_disc_type[]" class="item-disc-type" value="amount"><input type="number" step="0.01" name="item_disc[]" class="form-control item_disc text-end row-input" value="0"><button class="btn btn-outline-secondary toggle-type" type="button" data-type="amount">Rs</button></div></td>
                         <td><input type="text" name="sub_total[]" class="form-control row-sub-total text-end" readonly></td>
-                        <td><div class="input-group input-group-sm"><input type="number" step="0.01" name="gst[]" class="form-control gst text-end row-input" value="0"><span class="input-group-text">%</span></div><input type="hidden" name="gst_amount[]" class="gst-amount-row"></td>
+                        <td><div class="input-group input-group-sm"><input type="number" step="0.01" name="gst[]" class="form-control gst text-end row-input" value="0"><span class="input-group-text p-1" style="font-size:0.7rem;">%</span></div><input type="hidden" name="gst_amount[]" class="gst-amount-row" value="0"></td>
                         <td><input type="number" step="0.01" name="inc_tax[]" class="form-control inc-tax text-end row-input" value="0"></td>
-                        <td><input type="number" step="0.01" name="adv_tax[]" class="form-control adv-tax text-end row-input" value="0"></td>
+                        <td><div class="input-group input-group-sm" style="min-width: 90px;"><input type="hidden" name="adv_tax_type[]" class="adv-tax-type" value="percent"><input type="number" step="0.01" name="adv_tax[]" class="form-control adv-tax text-end row-input" value="0"><button class="btn btn-outline-info toggle-adv-tax-type" type="button" data-type="percent" style="padding: 2px 5px; font-size: 0.72rem;">%</button></div></td>
                         <td><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly></td>
                         ${batchHtml}
                         <td><input type="text" name="cost_per_pc[]" class="form-control row-cost-pc text-end" readonly></td>
@@ -1016,17 +1194,22 @@
                     </tr>`;
                 $('#saleItems').append(newRow);
                 const $inserted = $('#saleItems tr:last');
+                toggleHsCodeFields();
+                if (!$('#gst_invoice').is(':checked')) {
+                    $inserted.find('.gst, .inc-tax, .adv-tax').val(0).prop('readonly', true).css('background', '#e9ecef');
+                }
                 recalcRow($inserted);
                 return $inserted;
             }
 
-            // ERP Product Modal Logic
+            // ERP Product Modal Logic — MUST pass priceField: 'sale'
             $(document).on('click', '.product-select-btn', function() {
                 var $btn = $(this);
                 var $row = $btn.closest('tr');
 
                 ERPProductModal.open({
-                    mode: 'single',
+                    priceField: 'sale',
+                    selectedIds: [],
                     onSelect: function(products) {
                         products.forEach(function(p, idx) {
                             var $targetRow = (idx === 0) ? $row : addBlankRow();
@@ -1038,10 +1221,11 @@
 
             function populateRow($row, data) {
                 $row.find('.item-id').val(data.id);
-                $row.find('.item-code').val(data.item_code);
+                $row.find('.dc-item-id').val(''); // New product selection is a direct row, not an old DC row
+                $row.find('.item-code').val(data.item_code || '');
                 $row.find('.item-hs-code').val(data.hs_code || '');
-                $row.find('.item-name').val(data.item_name);
-                $row.find('.price').val(data.price || data.sale_price_per_piece || 0);
+                $row.find('.item-name').val(data.item_name || '');
+                $row.find('.price').val(data.sale_price_per_piece || data.price || 0);
                 $row.find('.size-mode').val(data.size_mode || 'by_cartons');
 
                 // Update button UI
@@ -1060,39 +1244,34 @@
                     if (data.packings && data.packings.length > 0) {
                         data.packings.forEach(function(pkg) {
                             let f = parseInt(pkg.pieces_per_box) || 1;
-                            if (f === 1) f = parseInt(data.uom || data.pieces_per_box) || 1;
+                            if (f <= 1 && pkg.name && pkg.name.match(/1[xX](\d+)/)) {
+                                f = parseInt(pkg.name.match(/1[xX](\d+)/)[1]) || 1;
+                            }
+                            if (f <= 1) f = parseInt(data.uom || data.pieces_per_box) || 1;
                             if (seenFactors[f]) return; 
                             seenFactors[f] = true;
-                            optionsHtml += `<option value="${pkg.id}" data-ppb="${f}" data-price="${pkg.sale_price || 0}">${pkg.name}</option>`;
+                            optionsHtml += `<option value="${pkg.id}" data-ppb="${f}" data-factor="${f}" data-price="${pkg.sale_price || 0}">${pkg.name}</option>`;
                         });
                     } else {
                         let bPpb = parseInt(data.uom || data.pieces_per_box) || 1;
+                        if (bPpb <= 1 && data.item_name && data.item_name.match(/1[xX](\d+)/)) {
+                            bPpb = parseInt(data.item_name.match(/1[xX](\d+)/)[1]) || 1;
+                        }
                         let bName = data.uom_name || 'Pcs';
                         if (!bName || bName.toLowerCase() === 'piece' || bName.toLowerCase() === 'pcs') {
-                            bName = '1x' + bPpb;
+                            bName = bPpb > 1 ? ('1x' + bPpb) : 'Piece';
                         }
-                        optionsHtml = `<option value="" data-ppb="${bPpb}" data-price="${data.price || 0}">${bName} (Base)</option>`;
+                        optionsHtml = `<option value="" data-ppb="${bPpb}" data-factor="${bPpb}" data-price="${data.sale_price_per_piece || data.price || 0}">${bName} (Base)</option>`;
                     }
                     $pSelect.html(optionsHtml);
-
-                    $pSelect.off('change').on('change', function() {
-                        var $r = $(this).closest('tr');
-                        var $opt = $(this).find('option:selected');
-                        var factor = parseFloat($opt.data('ppb')) || 1;
-                        var sPrice = parseFloat($opt.data('price')) || 0;
-                        var pId    = $(this).val();
-                        
-                        $r.find('.item_uom_factor').val(factor);
-                        $r.find('.item-uom').val(factor);   
-                        $r.find('.packing-id').val(pId);
-                        $r.find('.uom-id').val(pId);
-                        
-                        if (sPrice > 0) { $r.find('.price').val(sPrice.toFixed(2)); }
-                        recalcRow($r);
-                        recalcSummary();
-                    });
                     $pSelect.trigger('change');
                 }
+
+                // Load available batches for this newly selected product
+                $row.find('.lot-no-display').val('').attr('placeholder', 'Auto');
+                loadBatches($row, data.id);
+                recalcRow($row);
+                recalcSummary();
 
                 setTimeout(() => {
                     if (data.size_mode === 'by_piece') {
@@ -1102,6 +1281,46 @@
                     }
                 }, 100);
             }
+
+            // Delegated Packing Change Handler (works for both existing & newly added rows)
+            $('#saleItems').on('change', '.packing-select', function() {
+                var $r = $(this).closest('tr');
+                var $opt = $(this).find('option:selected');
+                var factor = parseFloat($opt.attr('data-ppb') || $opt.data('ppb') || $opt.attr('data-factor') || $opt.data('factor')) || 1;
+                if (factor <= 1) {
+                    var optText = $opt.text();
+                    if (optText && optText.match(/1[xX](\d+)/)) {
+                        factor = parseInt(optText.match(/1[xX](\d+)/)[1]) || 1;
+                    }
+                }
+                var sPrice = parseFloat($opt.attr('data-price') || $opt.data('price')) || 0;
+                var pId    = $(this).val();
+
+                $r.find('.item_uom_factor').val(factor);
+                $r.find('.item-uom').val(factor);
+                $r.find('.packing-id').val(pId);
+                $r.find('.uom-id').val(pId);
+
+                if (sPrice > 0) {
+                    $r.find('.price').val(sPrice.toFixed(2));
+                }
+                recalcRow($r);
+                recalcSummary();
+            });
+
+            // Delegated Batch Selection Change -> update Lot# display
+            $('#saleItems').on('change', '.batch-select2', function() {
+                const $row = $(this).closest('tr');
+                const $opt = $(this).find('option:selected');
+                const batchId = $(this).val();
+
+                if (batchId) {
+                    const lot = $opt.attr('data-lot') || $opt.data('lot') || '';
+                    $row.find('.lot-no-display').val(lot).prop('readonly', true);
+                } else {
+                    $row.find('.lot-no-display').val('').attr('placeholder', 'Auto').prop('readonly', true);
+                }
+            });
 
             // Add Row button
             $('#btnAddRow').click(function() {
@@ -1121,6 +1340,34 @@
                 recalcSummary();
             });
 
+            $(document).on('click', '.toggle-adv-tax-type', function() {
+                const $btn = $(this);
+                const current = $btn.attr('data-type') || 'percent';
+                const next = (current === 'percent') ? 'amount' : 'percent';
+                $btn.attr('data-type', next).text(next === 'percent' ? '%' : 'Rs');
+                $btn.toggleClass('btn-outline-info', next === 'percent').toggleClass('btn-outline-secondary', next === 'amount');
+                const $row = $btn.closest('tr');
+                if ($row.length) {
+                    $row.find('.adv-tax-type').val(next);
+                    recalcRow($row);
+                    recalcSummary();
+                }
+            });
+
+            // GST Invoice Toggle
+            $('#gst_invoice').on('change', function() {
+                const isGst = $(this).is(':checked');
+                if (isGst) {
+                    $('.gst, .inc-tax, .adv-tax').prop('readonly', false).css('background', '');
+                } else {
+                    $('.gst, .inc-tax, .adv-tax').val(0).prop('readonly', true).css('background', '#e9ecef');
+                }
+                recalcSummary();
+            });
+            if (!$('#gst_invoice').is(':checked')) {
+                $('.gst, .inc-tax, .adv-tax').prop('readonly', true).css('background', '#e9ecef');
+            }
+
             // HS Code Toggle Logic
             function toggleHsCodeFields() {
                 const isEnabled = $('#enable_hs_code').is(':checked');
@@ -1131,7 +1378,54 @@
                 }
             }
             $('#enable_hs_code').on('change', toggleHsCodeFields);
-            toggleHsCodeFields(); // Initial call
+            toggleHsCodeFields();
+
+            // Customer & Sales Officer modal selection handlers
+            $(document).on('click', '.btn-select-customer', function() {
+                let id = $(this).data('id');
+                let name = $(this).data('name');
+                $('#customer_id').val(id);
+                $('#customer_name_display').val(name);
+                $('#customerModal').modal('hide');
+            });
+
+            $(document).on('click', '.btn-select-officer', function() {
+                let id = $(this).data('id');
+                let name = $(this).data('name');
+                $('#sales_officer_id').val(id);
+                $('#sales_officer_display').val(name);
+                $('#officerModal').modal('hide');
+            });
+
+            // Payment Voucher Add/Remove/Total Logic
+            $('#btnAddPayment').click(function() {
+                const html = `
+                    <div class="d-flex gap-2 align-items-center mb-2 payment-row">
+                        <div class="input-group" style="max-width:350px;">
+                            <select class="form-select rv-account" name="payment_account_id[]">
+                                <option value="" selected disabled>Select Payment Account</option>
+                                @foreach ($accounts as $acc)
+                                    <option value="{{ $acc->id }}">{{ $acc->title }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="input-group" style="max-width:180px;">
+                            <span class="input-group-text bg-light fw-bold">Rs.</span>
+                            <input type="number" class="form-control text-end payment-amount" name="payment_amount[]" placeholder="0.00">
+                        </div>
+                        <button type="button" class="btn btn-erp-danger-ghost remove-payment"><i class="bi bi-trash"></i></button>
+                    </div>`;
+                $('#paymentWrapper').append(html);
+            });
+
+            $(document).on('click', '.remove-payment', function() {
+                $(this).closest('.payment-row').remove();
+                calcTotalPaid();
+            });
+
+            $(document).on('input', '.payment-amount', calcTotalPaid);
+
+            $('#saleForm').on('submit', function(e) { e.preventDefault(); });
 
             $('#btnSaveOnly, #btnConfirm').click(function(e) {
                 e.preventDefault();
@@ -1141,7 +1435,7 @@
                 if (isPost) {
                     Swal.fire({
                         title: 'Are you sure you want to post this sale?',
-                        text: "This action will affect your inventory stock and this change is irreversible.",
+                        text: "This action will affect your inventory stock and ledger records.",
                         icon: 'warning',
                         showCancelButton: true,
                         confirmButtonColor: '#059669',
@@ -1167,11 +1461,14 @@
                     },
                     error: function(xhr) {
                         $btn.prop('disabled', false).html(ogHtml);
-                        Swal.fire('Error', xhr.responseJSON?.message || 'Update failed', 'error');
+                        let msg = xhr.responseJSON?.message || 'Update failed';
+                        if (xhr.responseJSON && xhr.responseJSON.errors) {
+                            msg += '\n' + Object.values(xhr.responseJSON.errors).flat().join('\n');
+                        }
+                        Swal.fire('Error', msg, 'error');
                     }
                 });
             }
-
 
             // --- Import Logic ---
             function importBookedItem(btn) {
@@ -1180,31 +1477,24 @@
                 if (typeof items === 'string') { try { items = JSON.parse(items); } catch (e) { items = []; } }
                 if (!items || !items.length) return;
 
-                // Set Header Data
                 if ($btn.data('customer-id')) $('#customer_id').val($btn.data('customer-id')).trigger('change');
                 if ($btn.data('employee')) $('#sales_officer_id').val($btn.data('employee')).trigger('change');
                 
-                // Clear existing table and import items
                 $('#saleItems').empty();
                 items.forEach(function(item) {
-                    $('#btnAddRow').click();
-                    let $row = $('#saleItems tr:last');
-                    $row.find('.item-id').val(item.product_id);
-                    $row.find('.item-code').val(item.item_code);
-                    $row.find('.item-name').val(item.product_name);
-                    
-                    let newOption = new Option(item.product_name, item.product_id, true, true);
-                    $row.find('.product-select2').append(newOption).trigger('change');
-                    
-                    let ppb = parseInt(item.ppb) || 1;
-                    let totalPieces = parseInt(item.total_pieces) || 0;
-                    let boxes = Math.floor(totalPieces / ppb);
-                    let pcs = totalPieces % ppb;
-
-                    $row.find('.quantity').val(boxes);
-                    $row.find('.loose_pieces').val(pcs);
-                    $row.find('.price').val(item.price);
-                    recalcRow($row);
+                    let $row = addBlankRow();
+                    if (!item.product_id) return;
+                    $.getJSON("{{ route('product.details', ':id') }}".replace(':id', item.product_id), function(p) {
+                        populateRow($row, p);
+                        let ppb = parseInt(p.pieces_per_box) || parseInt(item.ppb) || 1;
+                        let totalPieces = parseInt(item.total_pieces) || 0;
+                        $row.find('.quantity').val(Math.floor(totalPieces / ppb));
+                        $row.find('.loose_pieces').val(totalPieces % ppb);
+                        if (item.price) $row.find('.price').val(item.price);
+                        if (item.discount_amount) $row.find('.item_disc').val(item.discount_amount);
+                        recalcRow($row);
+                        recalcSummary();
+                    });
                 });
                 recalcSummary();
             }
@@ -1231,6 +1521,7 @@
             });
 
             // Initial recalcs
+            calcTotalPaid();
             recalcSummary();
         });
     </script>

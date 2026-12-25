@@ -524,7 +524,7 @@
                                 <label class="form-check-label fw-bold text-dark" for="gst_invoice" style="cursor:pointer;">GST INVOICE</label>
                             </div>
                             <div class="form-check form-switch d-flex align-items-center gap-2 mb-0">
-                                <input class="form-check-input mt-0" type="checkbox" id="enable_hs_code" name="enable_hs_code" checked style="width: 2.2em; height: 1.1em; cursor:pointer;">
+                                <input class="form-check-input mt-0" type="checkbox" id="enable_hs_code" name="enable_hs_code" value="1" {{ ($purchase->enable_hs_code ?? 1) ? 'checked' : '' }} style="width: 2.2em; height: 1.1em; cursor:pointer;">
                                 <label class="form-check-label fw-bold text-dark" for="enable_hs_code" style="cursor:pointer;">ENABLE HS CODE</label>
                             </div>
                         </div>

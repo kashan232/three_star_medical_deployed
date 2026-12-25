@@ -53,15 +53,19 @@ class PurchaseItem extends Model
         }
 
         $total_pieces = 0;
-        $qtyStr = (string)$qty;
+        $rawQtyStr = trim((string)($qty ?? '0'));
+        $qtyStr = str_contains($rawQtyStr, '.') ? rtrim(rtrim($rawQtyStr, '0'), '.') : $rawQtyStr;
+        if ($qtyStr === '') {
+            $qtyStr = '0';
+        }
 
         if (strpos($qtyStr, '.') !== false) {
-            $parts = explode('.', $qtyStr);
+            $parts = explode('.', $qtyStr, 2);
             $boxes = (int)$parts[0];
-            $pieces = (int)$parts[1];
+            $pieces = (int)($parts[1] ?? 0);
             $total_pieces = ($boxes * $ppb) + $pieces;
         } else {
-            $total_pieces = ((float)$qty * $ppb);
+            $total_pieces = ((float)$qtyStr * $ppb);
         }
 
         return $total_pieces + $loose;

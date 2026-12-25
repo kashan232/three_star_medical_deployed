@@ -32,4 +32,9 @@ class DeliveryNoteItem extends Model
     {
         return $this->belongsTo(ProductUom::class, 'uom_id');
     }
+
+    public function batch()
+    {
+        return $this->belongsTo(ProductBatch::class, 'batch_id');
+    }
 }

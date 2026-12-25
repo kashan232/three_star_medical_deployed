@@ -125,17 +125,25 @@ class ProductBatchController extends Controller
     public function getForProduct(Request $request, $productId)
     {
         $warehouseId = $request->get('warehouse_id');
+        $selectedIds = array_values(array_filter(array_map('intval', explode(',', (string) $request->get('selected_batch_id', '')))));
 
-        $query = ProductBatch::with('product')
-            ->where('product_id', $productId);
-
-        if (!$request->has('include_empty')) {
-            $query->available();
-        }
-
-        $batches = $query->when($this->getBranchId(), fn($q, $bid) => $q->where('branch_id', $bid))
-            ->when($warehouseId, fn($q) => $q->where('warehouse_id', $warehouseId))
-            ->orderBy('exp_date', 'asc')
+        $batches = ProductBatch::with('product')
+            ->where('product_id', $productId)
+            ->when($this->getBranchId(), fn($q, $bid) => $q->where('branch_id', $bid))
+            ->where(function ($q) use ($request, $warehouseId, $selectedIds) {
+                $q->where(function ($sub) use ($request, $warehouseId) {
+                    if (!$request->has('include_empty')) {
+                        $sub->available();
+                    }
+                    if ($warehouseId) {
+                        $sub->where('warehouse_id', $warehouseId);
+                    }
+                });
+                if (!empty($selectedIds)) {
+                    $q->orWhereIn('id', $selectedIds);
+                }
+            })
+            ->orderByRaw('CASE WHEN exp_date IS NULL THEN 1 ELSE 0 END, exp_date ASC, id ASC')
             ->get(['id', 'batch_number', 'exp_date', 'mfg_date', 'qty_remaining', 'product_id', 'warehouse_id']);
 
         return response()->json($batches->map(function($b) {

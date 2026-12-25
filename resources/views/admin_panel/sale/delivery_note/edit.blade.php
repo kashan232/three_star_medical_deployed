@@ -98,11 +98,16 @@
                 </div>
             </div>
 
+            @php
+                $canModifyRows = ($dc->is_sample || ($dc->delivery_type === 'advance' && !$dc->sale_id));
+            @endphp
+
             <form action="{{ route('delivery.note.update', $dc->id) }}" method="POST" id="dcForm">
                 @csrf
                 @method('PUT')
                 <input type="hidden" name="sale_id" id="saleId" value="{{ $dc->sale_id }}">
                 <input type="hidden" name="branch_id" value="{{ $dc->branch_id }}">
+                <input type="hidden" name="delivery_type" value="{{ $dc->delivery_type }}">
 
                 @if ($errors->any())
                     <div class="alert alert-danger border-0 shadow-sm mb-4" style="border-radius:15px;">
@@ -187,7 +192,7 @@
                         <div class="card-section">
                             <div class="d-flex justify-content-between align-items-center mb-3">
                                 <p class="section-title mb-0">Products</p>
-                                @if($dc->is_sample)
+                                @if($canModifyRows)
                                     <button type="button" class="btn btn-success rounded-pill px-3 shadow-sm btn-sm" id="addManualRow">
                                         <i class="fas fa-plus me-1"></i>Add Product Row
                                     </button>
@@ -207,17 +212,20 @@
                                             @if(!$dc->is_sample) <th style="width:90px;">Order</th> @endif
                                             <th style="width:140px;">Deliver Qty</th>
                                             <th class="text-end" style="width:110px;">Amount</th>
-                                            @if($dc->is_sample) <th style="width:40px;"></th> @endif
+                                            @if($canModifyRows) <th style="width:40px;"></th> @endif
                                         </tr>
                                     </thead>
                                     <tbody id="dcItemsBody">
                                         @foreach($dc->items as $index => $item)
                                             @php
-                                                $ppb = (int)($item->product->pieces_per_box ?? 1);
+                                                $basePpb = max(1, (int)($item->product->pieces_per_box ?? 1));
+                                                $ppb = ($item->uom && (int)$item->uom->pieces_per_box > 0)
+                                                    ? (int)$item->uom->pieces_per_box
+                                                    : $basePpb;
                                                 $totalPieces = (int)$item->total_pieces;
                                                 // Max allowed = CurrentDCQty + (SO_Total - SO_Delivered)
-                                                if (!$dc->is_sample && $item->sale_item) {
-                                                    $remPieces = ($item->sale_item->total_pieces ?? 0) - ($item->sale_item->delivered_qty ?? 0);
+                                                if (!$dc->is_sample && $item->saleItem) {
+                                                    $remPieces = max(0, (int)($item->saleItem->total_pieces ?? 0) - (int)($item->saleItem->delivered_qty ?? 0));
                                                     $maxPieces = $totalPieces + $remPieces;
                                                 } else {
                                                     $maxPieces = 999999;
@@ -240,33 +248,36 @@
                                                         @if($item->product->packings->isEmpty())
                                                             <option value="" data-ppb="{{ $ppb }}">{{ $item->product->unit->name ?? 'Piece' }}</option>
                                                         @else
+                                                            @if(!$item->uom_id)
+                                                                <option value="" data-ppb="{{ $basePpb }}" selected>{{ $item->product->unit->name ?? 'Piece' }} (Base)</option>
+                                                            @endif
                                                             @foreach($item->product->packings as $pkg)
-                                                                <option value="{{ $pkg->id }}" data-ppb="{{ $pkg->pieces_per_box }}" {{ $item->uom_id == $pkg->id ? 'selected' : '' }}>{{ $pkg->name }}</option>
+                                                                <option value="{{ $pkg->id }}" data-ppb="{{ $pkg->pieces_per_box ?: $basePpb }}" {{ (int)$item->uom_id === (int)$pkg->id ? 'selected' : '' }}>{{ $pkg->name }}</option>
                                                             @endforeach
                                                         @endif
                                                     </select>
                                                 </td>
                                                 <td>
-                                                    <select name="warehouse_id[]" id="wh-{{ $index }}" class="form-select form-select-sm warehouse-select" onchange="loadBatches('{{ $index }}', {{ $item->product_id }}, this.value); recalcAll();">
+                                                    <select name="warehouse_id[]" id="wh-{{ $index }}" class="form-select form-select-sm warehouse-select" onchange="loadBatches('{{ $index }}', {{ $item->product_id }}, this.value, $('#batch-{{ $index }}').attr('data-selected-batch') || ''); recalcAll();">
                                                         @foreach($warehouses as $w)
                                                             <option value="{{ $w->id }}" {{ $item->warehouse_id == $w->id ? 'selected' : '' }}>{{ $w->warehouse_name }}</option>
                                                         @endforeach
                                                     </select>
                                                 </td>
                                                 <td>
-                                                    <select name="batch_id[]" id="batch-{{ $index }}" class="form-select form-select-sm batch-select">
+                                                    <select name="batch_id[]" id="batch-{{ $index }}" class="form-select form-select-sm batch-select" data-selected-batch="{{ $item->batch_id ?? '' }}">
                                                         <option value="">FEFO (Auto)</option>
                                                         @if($item->batch_id)
-                                                            <option value="{{ $item->batch_id }}" selected>{{ $item->lot_number }} (Current)</option>
+                                                            <option value="{{ $item->batch_id }}" selected>{{ $item->lot_number ?: ($item->batch->batch_number ?? 'Batch #' . $item->batch_id) }} (Current)</option>
                                                         @endif
                                                     </select>
                                                 </td>
                                                 @if(!$dc->is_sample)
                                                 <td>
-                                                    @if($item->sale_item)
+                                                    @if($item->saleItem)
                                                         <div class="d-flex flex-column gap-1">
-                                                            <span class="badge bg-light text-primary border" style="font-size: 0.65rem;">ORDERED: {{ $item->sale_item->total_pieces ?? 0 }}</span>
-                                                            <span class="badge bg-light text-warning border" style="font-size: 0.65rem;">REMAINING: {{ ($item->sale_item->total_pieces ?? 0) - ($item->sale_item->delivered_qty ?? 0) }}</span>
+                                                            <span class="badge bg-light text-primary border" style="font-size: 0.65rem;">ORDERED: {{ (int)($item->saleItem->total_pieces ?? 0) }}</span>
+                                                            <span class="badge bg-light text-warning border" style="font-size: 0.65rem;">REMAINING: {{ max(0, (int)($item->saleItem->total_pieces ?? 0) - (int)($item->saleItem->delivered_qty ?? 0)) }}</span>
                                                         </div>
                                                     @else
                                                         <span class="badge bg-light text-muted border" style="font-size: 0.65rem;">MANUAL ENTRY</span>
@@ -276,15 +287,15 @@
                                                 <td>
                                                     <input type="hidden" id="max-qty-{{ $index }}" value="{{ $maxPieces }}">
                                                     <div class="d-flex gap-1">
-                                                        <input type="number" id="qty-box-{{ $index }}" class="form-control form-control-sm text-center" value="{{ floor($totalPieces / $ppb) }}" oninput="recalcRow('{{ $index }}')">
+                                                        <input type="number" id="qty-box-{{ $index }}" class="form-control form-control-sm text-center" value="{{ intdiv($totalPieces, $ppb) }}" oninput="recalcRow('{{ $index }}')">
                                                         <input type="number" id="qty-loose-{{ $index }}" class="form-control form-control-sm text-center" value="{{ $totalPieces % $ppb }}" oninput="recalcRow('{{ $index }}')">
                                                         <input type="hidden" name="qty[]" id="qty-{{ $index }}" value="{{ $totalPieces }}">
                                                         <input type="hidden" name="free_qty[]" value="{{ $item->free_qty }}">
                                                         <input type="hidden" name="price[]" id="price-{{ $index }}" value="{{ $item->price }}">
                                                     </div>
                                                 </td>
-                                                <td class="text-end fw-700 text-primary" id="amt-{{ $index }}">{{ number_format($item->line_total, 2) }}</td>
-                                                @if($dc->is_sample)
+                                                <td class="text-end fw-700 text-primary" id="amt-{{ $index }}">{{ number_format($item->line_total, 2, '.', '') }}</td>
+                                                @if($canModifyRows)
                                                     <td><button type="button" class="btn btn-sm btn-outline-danger" onclick="removeRow('{{ $index }}')"><i class="fas fa-times"></i></button></td>
                                                 @endif
                                             </tr>
@@ -324,19 +335,31 @@
                 const idx = $(this).attr('id').replace('item-row-', '');
                 const pid = $(`#pid-${idx}`).val();
                 const whId = $(`#wh-${idx}`).val();
-                loadBatches(idx, pid, whId);
+                const selectedBatchId = $(`#batch-${idx}`).attr('data-selected-batch') || $(`#batch-${idx}`).val() || '';
+                loadBatches(idx, pid, whId, selectedBatchId);
+            });
+
+            $('#dcForm').on('submit', function() {
+                $('.item-row').each(function() {
+                    const idx = $(this).attr('id').replace('item-row-', '');
+                    recalcRow(idx);
+                });
             });
 
             recalcAll();
         });
 
-        function loadBatches(idx, pid, whId) {
+        function loadBatches(idx, pid, whId, selectedBatchId = '') {
             const $sel = $(`#batch-${idx}`);
-            const currentVal = $sel.val();
+            const currentVal = selectedBatchId || $sel.val() || '';
             $sel.html('<option value="">FEFO (Auto)</option>');
-            $.get(`{{ url('batches/product') }}/${pid}`, { warehouse_id: whId }).done(function(batches) {
+            const params = { warehouse_id: whId };
+            if (currentVal) {
+                params.selected_batch_id = currentVal;
+            }
+            $.get(`{{ url('batches/product') }}/${pid}`, params).done(function(batches) {
                 batches.forEach(b => {
-                    $sel.append(`<option value="${b.id}" ${b.id == currentVal ? 'selected' : ''}>${b.label}</option>`);
+                    $sel.append(`<option value="${b.id}" ${String(b.id) === String(currentVal) ? 'selected' : ''}>${b.label}</option>`);
                 });
             });
         }
@@ -366,7 +389,7 @@
             $('.item-row').each(function() {
                 const idx = $(this).attr('id').replace('item-row-', '');
                 totalQty += parseInt($(`#qty-${idx}`).val()) || 0;
-                totalAmt += parseFloat($(`#amt-${idx}`).text()) || 0;
+                totalAmt += parseFloat(String($(`#amt-${idx}`).text()).replace(/,/g, '')) || 0;
             });
             $('#summaryQty').text(totalQty);
             $('#summaryNet').text(totalAmt.toFixed(2));
@@ -377,7 +400,7 @@
             recalcAll();
         }
 
-        @if($dc->is_sample)
+        @if($canModifyRows)
         $('#addManualRow').click(function() {
             ERPProductModal.open({
                 priceField: 'sale',
@@ -389,15 +412,20 @@
 
         function addProductRow(p) {
             const idx = rowCount++;
-            const ppb = p.pieces_per_box || 1;
+            const isSampleDc = {{ $dc->is_sample ? 'true' : 'false' }};
+            const ppb = (p.packings && p.packings.length > 0 && p.packings[0].pieces_per_box > 0)
+                ? parseInt(p.packings[0].pieces_per_box)
+                : (parseInt(p.pieces_per_box) || 1);
+            const defaultPrice = isSampleDc ? 0 : (parseFloat(p.sale_price_per_piece || p.price) || 0);
             let uomHtml = '';
             if (p.packings && p.packings.length > 0) {
                 p.packings.forEach(pkg => {
-                    uomHtml += `<option value="${pkg.id}" data-ppb="${pkg.pieces_per_box}">${pkg.name}</option>`;
+                    uomHtml += `<option value="${pkg.id}" data-ppb="${pkg.pieces_per_box || ppb}">${pkg.name}</option>`;
                 });
             } else {
                 uomHtml = `<option value="" data-ppb="${ppb}">${p.unit_name || 'Piece'}</option>`;
             }
+            const orderColHtml = isSampleDc ? '' : `<td><span class="badge bg-light text-muted border" style="font-size: 0.65rem;">MANUAL ENTRY</span></td>`;
 
             const row = `
                 <tr class="item-row" id="item-row-${idx}">
@@ -407,11 +435,13 @@
                         <input type="hidden" name="sale_item_id[]" value="">
                         <input type="hidden" id="ppb-${idx}" value="${ppb}">
                         <div class="fw-600 text-dark">${p.item_name}</div>
+                        <small class="text-muted font-monospace">${p.item_code || ''}</small>
                     </td>
-                    <td class="hs-code-col"><input type="text" name="hs_code[]" value="${p.hs_code || ''}" class="form-control form-control-sm" readonly></td>
+                    <td class="hs-code-col"><input type="text" name="hs_code[]" value="${p.hs_code || ''}" class="form-control form-control-sm text-center hs-code" readonly style="background:#f8fafc; font-size: 0.8rem;"></td>
                     <td><select name="uom_id[]" id="uom-${idx}" class="form-select form-select-sm" onchange="updateUomInfo(${idx}, this.value)">${uomHtml}</select></td>
                     <td><select name="warehouse_id[]" id="wh-${idx}" class="form-select form-select-sm" onchange="loadBatches(${idx}, ${p.id}, this.value)">${allWarehouses.map(w => `<option value="${w.id}">${w.warehouse_name}</option>`).join('')}</select></td>
                     <td><select name="batch_id[]" id="batch-${idx}" class="form-select form-select-sm"><option value="">FEFO (Auto)</option></select></td>
+                    ${orderColHtml}
                     <td>
                         <input type="hidden" id="max-qty-${idx}" value="999999">
                         <div class="d-flex gap-1">
@@ -419,7 +449,7 @@
                             <input type="number" id="qty-loose-${idx}" class="form-control form-control-sm text-center" value="0" oninput="recalcRow(${idx})">
                             <input type="hidden" name="qty[]" id="qty-${idx}" value="0">
                             <input type="hidden" name="free_qty[]" value="0">
-                            <input type="hidden" name="price[]" id="price-${idx}" value="0">
+                            <input type="hidden" name="price[]" id="price-${idx}" value="${defaultPrice}">
                         </div>
                     </td>
                     <td class="text-end fw-700 text-primary" id="amt-${idx}">0.00</td>
@@ -427,6 +457,7 @@
                 </tr>
             `;
             $('#dcItemsBody').append(row);
+            $('.hs-code-col').toggle($('#enable_hs_code').is(':checked'));
             loadBatches(idx, p.id, $(`#wh-${idx}`).val());
         }
         @endif

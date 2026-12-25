@@ -223,7 +223,10 @@ class SaleController extends Controller
 
         // If this DC is part of a sale that has multiple DCs, fetch all items across those DCs
         if ($dc->sale_id) {
-            $allDcs = \App\Models\DeliveryNote::where('sale_id', $dc->sale_id)->with(['items.product.packings', 'items.saleItem'])->get();
+            $allDcs = \App\Models\DeliveryNote::where('sale_id', $dc->sale_id)
+                ->where('status', '!=', 'cancelled')
+                ->with(['items.product.packings', 'items.saleItem'])
+                ->get();
             $allItems = collect();
             foreach ($allDcs as $d) {
                 $allItems = $allItems->concat($d->items);
@@ -234,19 +237,51 @@ class SaleController extends Controller
             $dc->grouped_dc_no = $dc->dc_no;
         }
 
+        // Enrich each DC item with dc_item_id and parent SO item's tax/discount/UOM metadata
+        $dc->items->transform(function ($dci) {
+            $si = $dci->saleItem;
+            $dci->dc_item_id = $dci->id;
+            if ($si) {
+                $dci->gst_percent = (float) ($si->gst_percent ?? 0);
+                $dci->inc_tax = (float) ($si->inc_tax ?? 0);
+                $dci->adv_tax = (float) ($si->adv_tax ?? 0);
+                $dci->uom_factor = (float) ($si->uom_factor ?? 1);
+                if (!$dci->uom_id && $si->uom_id) {
+                    $dci->uom_id = $si->uom_id;
+                }
+                if ((float) ($dci->price ?? 0) <= 0 && (float) ($si->price ?? 0) > 0) {
+                    $dci->price = (float) $si->price;
+                }
+                // Proportional discount if partial DC, or exact discount if full
+                $siPcs = max(1, (float) ($si->total_pieces ?? 1));
+                $ratio = min(1, ((float) $dci->total_pieces) / $siPcs);
+                $dci->discount_amount = round(((float) ($si->discount_amount ?? 0)) * $ratio, 2);
+                $dci->discount_percent = (float) ($si->discount_percent ?? 0);
+            }
+            return $dci;
+        });
+
         return response()->json($dc);
     }
 
     public function getDraftDetails($id)
     {
-        $sale = Sale::with(['items.product.packings', 'customer_relation', 'employee'])->findOrFail($id);
+        $sale = Sale::with(['items.product.packings', 'items.batches', 'customer_relation', 'employee'])->findOrFail($id);
         
         $sale->so_date_formatted = ($sale->so_date ?? $sale->sale_date) ? \Carbon\Carbon::parse($sale->so_date ?? $sale->sale_date)->format('Y-m-d') : '';
         $sale->sale_date_formatted = $sale->sale_date ? \Carbon\Carbon::parse($sale->sale_date)->format('Y-m-d') : '';
-        $sale->dc_date_formatted = ''; // Draft SO has no DC date
+        $sale->dc_date_formatted = $sale->dc_date ? \Carbon\Carbon::parse($sale->dc_date)->format('Y-m-d') : '';
         
         $sale->customer_name = $sale->customer_relation->customer_name ?? '';
         $sale->employee_name = $sale->employee ? trim(($sale->employee->first_name ?? '') . ' ' . ($sale->employee->last_name ?? '')) : '';
+
+        $sale->items->transform(function ($item) {
+            $firstBatch = $item->batches->first();
+            $item->batch_id = $firstBatch->id ?? null;
+            $item->lot_number = $firstBatch->batch_number ?? '';
+            $item->exp_date = ($firstBatch && $firstBatch->exp_date) ? $firstBatch->exp_date->format('Y-m-d') : '';
+            return $item;
+        });
 
         return response()->json($sale);
     }
@@ -921,6 +956,7 @@ class SaleController extends Controller
     public function saleinvoice($id)
     {
         $sale = Sale::with(['customer_relation.salesOfficer', 'items.batches', 'items.product.unit', 'items.product.brand'])->findOrFail($id);
+        $this->syncAndResolveSaleItemBatches($sale);
         $items = $this->_getSaleItems($sale);
 
         // ─── BF Balance: Invoice create hone se pehle ka complete ledger balance ───
@@ -976,8 +1012,29 @@ class SaleController extends Controller
 
     public function saleedit($id)
     {
-        // 1. Fetch Sale with relations
-        $sale = Sale::with(['items.product.warehouseStocks', 'customer_relation', 'employee', 'branch', 'payments.account'])->findOrFail($id);
+        // 1. Fetch Sale with all relations needed for accurate edit pre-population
+        $sale = Sale::with([
+            'items.batches',
+            'items.uom',
+            'items.product.packings',
+            'items.product.unit',
+            'items.product.warehouseStocks',
+            'customer_relation',
+            'employee',
+            'branch',
+            'payments.account',
+            'deliveryNotes.items',
+        ])->findOrFail($id);
+
+        // Heal/resolve any DC-to-SaleItem 1-to-1 batch links before rendering Edit form
+        $this->syncAndResolveSaleItemBatches($sale);
+        $sale->load([
+            'items.batches',
+            'items.uom',
+            'items.product.packings',
+            'items.product.unit',
+            'deliveryNotes.items',
+        ]);
 
         $branchId = $this->getBranchId() ?? $sale->branch_id;
 
@@ -994,7 +1051,122 @@ class SaleController extends Controller
             ->orderBy('first_name')
             ->get();
 
-        // 3. For Import Modals (SO and DC)
+        // 3. Build per-item batch & DC link metadata and available batches per product
+        $itemMeta = [];
+        $productIds = $sale->items->pluck('product_id')->filter()->unique()->values()->all();
+        $selectedBatchIds = [];
+
+        $activeDcItemsBySaleItem = \App\Models\DeliveryNoteItem::whereHas('dcNote', function ($q) use ($sale) {
+                $q->where('sale_id', $sale->id)->where('status', '!=', 'cancelled');
+            })
+            ->whereNotNull('sale_item_id')
+            ->orderBy('id', 'asc')
+            ->get()
+            ->groupBy('sale_item_id');
+
+        $isSoEditMode = ($sale->mode === 'so' || in_array($sale->sale_status, ['draft', 'in_delivery', 'delivered', 'booked']));
+        $directBatchBySaleItem = $sale->items->isEmpty()
+            ? collect()
+            : DB::table('sale_item_batches')
+                ->whereIn('sale_item_id', $sale->items->pluck('id'))
+                ->whereNull('delivery_note_item_id')
+                ->orderBy('id', 'asc')
+                ->get()
+                ->groupBy('sale_item_id');
+
+        foreach ($sale->items as $item) {
+            $linkedDcis = $activeDcItemsBySaleItem->get($item->id, collect());
+            if ($isSoEditMode) {
+                $directSib = $directBatchBySaleItem->get($item->id, collect())->first();
+                $firstBatch = ($directSib && $directSib->product_batch_id)
+                    ? ($item->batches->firstWhere('id', $directSib->product_batch_id) ?? \App\Models\ProductBatch::find($directSib->product_batch_id))
+                    : null;
+                $firstDci = null;
+            } else {
+                $firstBatch = $item->batches->first();
+                $firstDci = $linkedDcis->first();
+
+                if (!$firstBatch && $firstDci && $firstDci->batch_id) {
+                    $firstBatch = \App\Models\ProductBatch::find($firstDci->batch_id);
+                }
+            }
+
+            $resolvedBatchId = $firstBatch->id ?? ($firstDci->batch_id ?? null);
+            $rawLot = $firstBatch->batch_number ?? ($firstDci->lot_number ?? '');
+            $isNoBatch = in_array(strtoupper(trim((string) $rawLot)), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-', '']);
+            $resolvedLot = $isNoBatch ? '' : $rawLot;
+
+            $rawExpObj = ($firstBatch && $firstBatch->exp_date)
+                ? $firstBatch->exp_date
+                : (($firstDci && $firstDci->exp_date) ? \Carbon\Carbon::parse($firstDci->exp_date) : null);
+            $isNoExp = !$rawExpObj || $rawExpObj->year >= 2090;
+            $resolvedExp = $isNoExp ? '' : $rawExpObj->format('Y-m-d');
+
+            if ($resolvedBatchId) {
+                $selectedBatchIds[] = (int) $resolvedBatchId;
+            }
+
+            $itemMeta[$item->id] = [
+                'batch_id'   => $resolvedBatchId,
+                'lot_number' => $resolvedLot,
+                'exp_date'   => $resolvedExp,
+                'dc_item_ids'=> $linkedDcis->pluck('id')->implode(','),
+                'is_dc_item' => $linkedDcis->isNotEmpty(),
+            ];
+        }
+
+        // Preload available batches + any currently assigned (even if consumed) batches per product
+        $allBatchesForSaleProducts = empty($productIds)
+            ? collect()
+            : \App\Models\ProductBatch::with('product')
+                ->whereIn('product_id', $productIds)
+                ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
+                ->where(function ($q) use ($selectedBatchIds) {
+                    $q->available();
+                    if (!empty($selectedBatchIds)) {
+                        $q->orWhereIn('id', array_unique($selectedBatchIds));
+                    }
+                })
+                ->orderByRaw('CASE WHEN exp_date IS NULL THEN 1 ELSE 0 END, exp_date ASC, id ASC')
+                ->get()
+                ->groupBy('product_id');
+
+        $productBatchesMap = [];
+        foreach ($allBatchesForSaleProducts as $pid => $bList) {
+            $productBatchesMap[$pid] = $bList->map(function ($b) {
+                $mode = $b->product->size_mode ?? 'standard';
+                $ppb = ($b->product && $b->product->pieces_per_box > 0) ? (int) $b->product->pieces_per_box : 1;
+                $piecesFloat = (float) $b->qty_remaining;
+                if ($mode === 'by_cartons' || $mode === 'by_carton') {
+                    $boxes = floor($piecesFloat / $ppb);
+                    $rem = round($piecesFloat - ($boxes * $ppb));
+                    $qtyStr = $rem > 0 ? "{$boxes}box+{$rem}piece" : "{$boxes}box";
+                } else {
+                    $qtyStr = rtrim(rtrim((string) $piecesFloat, '0'), '.');
+                    if ($qtyStr === '') $qtyStr = '0';
+                }
+
+                $isNoExp = !$b->exp_date || $b->exp_date->year >= 2090;
+                $expDisp = $isNoExp ? '' : $b->exp_date->format('M Y');
+                $isNoBatch = in_array(strtoupper(trim((string) $b->batch_number)), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '']);
+
+                $labelParts = [];
+                if (!$isNoBatch) $labelParts[] = "Batch {$b->batch_number}";
+                if (!$isNoExp) $labelParts[] = "EXP: {$expDisp}";
+                $labelParts[] = "Qty: {$qtyStr}";
+
+                return [
+                    'id'           => $b->id,
+                    'label'        => implode(' | ', $labelParts),
+                    'batch_number' => $isNoBatch ? '' : $b->batch_number,
+                    'exp_date'     => (!$isNoExp && $b->exp_date) ? $b->exp_date->format('Y-m-d') : '',
+                    'qty_remaining'=> (float) $b->qty_remaining,
+                    'warehouse_id' => $b->warehouse_id,
+                ];
+            })->values()->all();
+        }
+
+        // 4. For Import Modals (SO and DC)
         $sales = Sale::with(['customer_relation', 'items.product'])
             ->when($branchId, fn ($q) => $q->where('branch_id', $branchId))
             ->get();
@@ -1006,8 +1178,19 @@ class SaleController extends Controller
 
         $nextInvoiceNumber = $sale->invoice_no;
 
-        // 4. Return the Edit Sale View
-        return view('admin_panel.sale.edit_sale', compact('warehouse', 'customer', 'nextInvoiceNumber', 'accounts', 'sale', 'employees', 'sales', 'dcNotes'));
+        // 5. Return the Edit Sale View
+        return view('admin_panel.sale.edit_sale', compact(
+            'warehouse',
+            'customer',
+            'nextInvoiceNumber',
+            'accounts',
+            'sale',
+            'employees',
+            'sales',
+            'dcNotes',
+            'itemMeta',
+            'productBatchesMap'
+        ));
     }
 
     public function updatesale(Request $request, $id)
@@ -1022,7 +1205,8 @@ class SaleController extends Controller
 
     public function saledc($id)
     {
-        $sale = Sale::with('customer_relation')->findOrFail($id);
+        $sale = Sale::with(['customer_relation', 'items.batches', 'items.product.unit', 'items.product.brand'])->findOrFail($id);
+        $this->syncAndResolveSaleItemBatches($sale);
         $items = $this->_getSaleItems($sale);
 
         return view('admin_panel.sale.saledc', ['sale' => $sale, 'saleItems' => $items]);
@@ -1030,7 +1214,8 @@ class SaleController extends Controller
 
     public function salereceipt($id)
     {
-        $sale = Sale::with('customer_relation')->findOrFail($id);
+        $sale = Sale::with(['customer_relation', 'items.batches', 'items.product.unit', 'items.product.brand'])->findOrFail($id);
+        $this->syncAndResolveSaleItemBatches($sale);
         $items = $this->_getSaleItems($sale);
 
         // Logic for Previous Balance (copied from saleinvoice)
@@ -1104,21 +1289,29 @@ class SaleController extends Controller
                 return redirect()->back()->with('error', 'You do not have permission to un-post.');
             }
 
+            // Ensure DC-item and batch links are properly aligned before reversing direct stock
+            $this->syncAndResolveSaleItemBatches($sale);
+            $sale->unsetRelation('items');
+            $sale->load('items.product');
+
             // 2. Reverse Accounting (Vouchers, Ledger, Payments)
             $transactionService = app(\App\Services\TransactionService::class);
             $transactionService->reverseSaleAccounting($sale);
 
-            // Revert Stock for Direct Sale (SIN) - only if no delivery notes exist (DC manages its own stock)
-            $hasDcOnSale = \App\Models\DeliveryNote::where('sale_id', $sale->id)->where('status', '!=', 'cancelled')->exists();
+            // Revert Stock & Batches for Direct Sale items (or direct portion of hybrid DC+Direct SIN)
+            // DC-covered quantities and DC-owned batch deductions (delivery_note_item_id IS NOT NULL) remain with the active DC.
             $isDirectSale = in_array(strtolower($sale->mode ?? 'sin'), ['sin', 'srn']);
-            if ($isDirectSale && !$hasDcOnSale) {
+            if ($isDirectSale) {
                 $this->handleStockImpact($sale, 'in');
 
-                // Revert batch stock
+                // Revert only direct SIN batch deductions (leave DC batch deductions untouched)
                 foreach ($sale->items as $item) {
-                    $batchDeductions = DB::table('sale_item_batches')->where('sale_item_id', $item->id)->get();
+                    $batchDeductions = DB::table('sale_item_batches')
+                        ->where('sale_item_id', $item->id)
+                        ->whereNull('delivery_note_item_id')
+                        ->get();
                     foreach ($batchDeductions as $bd) {
-                        $batch = \App\Models\ProductBatch::find($bd->product_batch_id);
+                        $batch = \App\Models\ProductBatch::where('id', $bd->product_batch_id)->lockForUpdate()->first();
                         if ($batch) {
                             $batch->qty_remaining += $bd->qty_deducted;
                             if ($batch->qty_remaining > 0 && $batch->status === 'consumed') {
@@ -1239,7 +1432,13 @@ class SaleController extends Controller
             // 2. Prepare Header Data
             $isNew = ! $sale->exists;
             $wasPosted = ($sale->sale_status === 'post');
-            $wasDirectSale = in_array(strtolower($sale->mode ?? 'sin'), ['sin', 'srn']);
+            $wasDirectSale = in_array(strtolower($sale->mode ?? 'sin'), ['sin', 'srn'])
+                && !in_array($sale->sale_status, ['draft', 'in_delivery', 'delivered', 'booked'], true);
+
+            // If updating an existing SIN/SRN, align its previous DC-item & batch links BEFORE mutating mode/status
+            if (! $isNew && $wasDirectSale) {
+                $this->syncAndResolveSaleItemBatches($sale);
+            }
             $parseDateSafe = function ($val) {
                 if (! $val) return null;
                 try {
@@ -1253,14 +1452,20 @@ class SaleController extends Controller
             $sale->employee_id           = $request->sales_officer_id;
             $sale->commission_percentage = $request->filled('commission_percentage') ? floatval($request->commission_percentage) : null;
             $sale->reference             = $request->reference;
-            $sale->sale_date             = $parseDateSafe($request->purchase_date) ?? now()->format('Y-m-d');
+            $sale->sale_date             = $parseDateSafe($request->purchase_date) ?? ($sale->sale_date ?: now()->format('Y-m-d'));
             $sale->vendor_bill_no        = $request->vendor_bill_no;
-            $sale->dc_date               = $parseDateSafe($request->dc_date);
+            if ($request->has('dc_date')) {
+                $sale->dc_date = $parseDateSafe($request->dc_date);
+            }
             $sale->order_no              = $request->order_no;
             $sale->sale_order_no         = $request->sale_order_no;
-            $sale->so_date               = $parseDateSafe($request->so_date);
+            if ($request->has('so_date')) {
+                $sale->so_date = $parseDateSafe($request->so_date);
+            }
             
-            $sale->total_amount_Words = $request->total_amount_Words;
+            if ($request->filled('total_amount_Words')) {
+                $sale->total_amount_Words = $request->total_amount_Words;
+            }
             $sale->sale_status = $status;
             $sale->is_gst_invoice = $request->boolean('is_gst_invoice');
             $sale->enable_hs_code = $request->enable_hs_code ? 1 : 0;
@@ -1270,16 +1475,19 @@ class SaleController extends Controller
                 $sale->created_by = auth()->id() ?? 1;
             }
 
-            // Credit Days & Due Date (Optional)
-            if ($request->filled('credit_days') && $request->credit_days > 0) {
-                $creditDays = (int) $request->credit_days;
-                $sale->credit_days = $creditDays;
-
-                $baseDate = $sale->sale_date ? \Carbon\Carbon::parse($sale->sale_date) : now();
-                $sale->due_date = $baseDate->addDays($creditDays);
-            } else {
-                $sale->credit_days = null;
-                $sale->due_date = null;
+            // Credit Days & Due Date (Optional — preserve on edit if field omitted)
+            if ($request->has('credit_days')) {
+                if ($request->filled('credit_days') && $request->credit_days > 0) {
+                    $creditDays = (int) $request->credit_days;
+                    $sale->credit_days = $creditDays;
+                    $baseDate = $sale->sale_date ? \Carbon\Carbon::parse($sale->sale_date) : now();
+                    $sale->due_date = $baseDate->addDays($creditDays);
+                } else {
+                    $sale->credit_days = null;
+                    $sale->due_date = null;
+                }
+            } elseif ($sale->credit_days > 0 && $sale->sale_date) {
+                $sale->due_date = \Carbon\Carbon::parse($sale->sale_date)->addDays((int) $sale->credit_days);
             }
 
             // ONLY generate or set invoice number if it doesn't already have one,
@@ -1331,34 +1539,65 @@ class SaleController extends Controller
 
             // Delete old items if updating
             if (! $isNew) {
-                // If this is a direct sale (SIN) and was previously posted, restore warehouse & batch stocks before deleting
-                // (Only for direct sales that do NOT have delivery notes, because DC manages its own stock)
-                if ($wasDirectSale && $wasPosted && !$hasDcOnSale) {
-                    $this->handleStockImpact($sale, 'in');
+                $sale->unsetRelation('items');
+                $sale->load('items.product');
 
-                    // Restore batch stocks
-                    foreach ($sale->items as $item) {
-                        $deductions = DB::table('sale_item_batches')->where('sale_item_id', $item->id)->get();
-                        foreach ($deductions as $d) {
-                            $batch = \App\Models\ProductBatch::where('id', $d->product_batch_id)->lockForUpdate()->first();
-                            if ($batch) {
-                                $batch->qty_remaining += $d->qty_deducted;
-                                if ($batch->qty_remaining > 0 && $batch->status === 'consumed') {
-                                    $batch->status = ($batch->exp_date && \Carbon\Carbon::parse($batch->exp_date)->lt(now())) ? 'expired' : 'active';
+                if ($wasPosted) {
+                    // Reverse previous accounting entries to prevent duplicate ledger/journal rows if edited while posted
+                    app(\App\Services\TransactionService::class)->reverseSaleAccounting($sale);
+
+                    // Restore warehouse & batch stocks ONLY for direct SIN items/portions (DC manages its own stock)
+                    if ($wasDirectSale) {
+                        $this->handleStockImpact($sale, 'in');
+
+                        foreach ($sale->items as $item) {
+                            $deductions = DB::table('sale_item_batches')
+                                ->where('sale_item_id', $item->id)
+                                ->whereNull('delivery_note_item_id')
+                                ->get();
+                            foreach ($deductions as $d) {
+                                $batch = \App\Models\ProductBatch::where('id', $d->product_batch_id)->lockForUpdate()->first();
+                                if ($batch) {
+                                    $batch->qty_remaining += $d->qty_deducted;
+                                    if ($batch->qty_remaining > 0 && $batch->status === 'consumed') {
+                                        $batch->status = ($batch->exp_date && \Carbon\Carbon::parse($batch->exp_date)->lt(now())) ? 'expired' : 'active';
+                                    }
+                                    $batch->save();
                                 }
-                                $batch->save();
                             }
                         }
                     }
                 }
 
-                // Delete old batch connections
+                // Delete ONLY direct-sale batch rows; unlink (never delete!) DC-owned batch rows
                 foreach ($sale->items as $item) {
-                    DB::table('sale_item_batches')->where('sale_item_id', $item->id)->delete();
+                    DB::table('sale_item_batches')
+                        ->where('sale_item_id', $item->id)
+                        ->whereNull('delivery_note_item_id')
+                        ->delete();
+
+                    DB::table('sale_item_batches')
+                        ->where('sale_item_id', $item->id)
+                        ->whereNotNull('delivery_note_item_id')
+                        ->update(['sale_item_id' => null]);
                 }
+
+                // Temporarily unlink DC items on this sale so recreated SaleItems can claim them 1-to-1
+                \App\Models\DeliveryNoteItem::whereHas('dcNote', function ($q) use ($sale) {
+                    $q->where('sale_id', $sale->id)->where('status', '!=', 'cancelled');
+                })->update(['sale_item_id' => null]);
 
                 SaleItem::where('sale_id', $sale->id)->delete();
                 $sale->unsetRelation('items');
+            }
+
+            if (!empty($dcIds)) {
+                \App\Models\DeliveryNoteItem::whereIn('dc_note_id', $dcIds)->update(['sale_item_id' => null]);
+                DB::table('sale_item_batches')
+                    ->whereIn('delivery_note_item_id', function ($q) use ($dcIds) {
+                        $q->select('id')->from('delivery_note_items')->whereIn('dc_note_id', $dcIds);
+                    })
+                    ->update(['sale_item_id' => null]);
             }
 
             \Log::info('Processing Sale: ' . json_encode($request->only(['action', 'mode', 'customer', 'product_id', 'qty', 'loose_pieces'])));
@@ -1404,11 +1643,9 @@ class SaleController extends Controller
 
                 $uomIdRaw = $request->uom_id[$index] ?? null;
                 $isNewUom = ($uomIdRaw === 'NEW' || ($request->is_new_uom[$index] ?? '0') === '1');
-                
-                // If it's a new UOM we get it from uom_name, otherwise use pieces_per_box[] (the select element)
-                $uomName = $isNewUom ? ($request->uom_name[$index] ?? $uomName) : ($packingNames[$index] ?? 'Piece');
 
                 if ($isNewUom) {
+                    $uomName = $request->uom_name[$index] ?? ($uomFactor > 1 ? '1x' . (int) $uomFactor : 'Piece');
                     $uom = \App\Models\ProductUom::create([
                         'product_id' => $pid,
                         'name' => $uomName,
@@ -1417,7 +1654,19 @@ class SaleController extends Controller
                     ]);
                     $resolvedUomId = $uom->id;
                 } else {
-                    $resolvedUomId = (is_numeric($uomIdRaw) && $uomIdRaw > 0) ? $uomIdRaw : null;
+                    $resolvedUomId = (is_numeric($uomIdRaw) && $uomIdRaw > 0) ? (int) $uomIdRaw : null;
+                    if (!$resolvedUomId && isset($packingNames[$index]) && is_numeric($packingNames[$index]) && (int) $packingNames[$index] > 0) {
+                        $resolvedUomId = (int) $packingNames[$index];
+                    }
+                    if ($resolvedUomId) {
+                        $uomModel = \App\Models\ProductUom::find($resolvedUomId);
+                        $uomName = $uomModel?->name ?: ($uomFactor > 1 ? '1x' . (int) $uomFactor : ($product->unit->name ?? 'Piece'));
+                    } else {
+                        $rawPkgName = trim((string) ($packingNames[$index] ?? ''));
+                        $uomName = ($rawPkgName !== '' && !is_numeric($rawPkgName))
+                            ? $rawPkgName
+                            : ($uomFactor > 1 ? '1x' . (int) $uomFactor : ($product->unit->name ?? 'Piece'));
+                    }
                 }
 
                 $ppb = (float) ($uomFactors[$index] ?? 1);
@@ -1465,10 +1714,11 @@ class SaleController extends Controller
                 // Line total stored: subtotal + GST + Adv - WHT
                 $lineTotal    = $postDiscSub + $rowGstAmount + $advTaxAmt - $incTaxAmt;
 
+                $fallbackWhId = $fallbackWhId ?? (\App\Models\Warehouse::where('branch_id', $sale->branch_id)->value('id') ?? \App\Models\Warehouse::value('id') ?? 1);
                 $saleItem = new SaleItem;
                 $saleItem->sale_id = $sale->id;
                 $saleItem->product_id = $pid;
-                $saleItem->warehouse_id = $warehouses[$index] ?? 1;
+                $saleItem->warehouse_id = !empty($warehouses[$index]) ? $warehouses[$index] : $fallbackWhId;
                 $saleItem->product_name = $product->item_name; // Store name snapshot
 
                 $saleItem->qty = $storedQtyBox; // Store as Box equivalent for consistency
@@ -1498,85 +1748,171 @@ class SaleController extends Controller
 
                 $saleItem->save();
 
-                // Link Batches (Lot/Expiry tracking) and deduct if direct sale (SIN)
-                $batchId = isset($request->batch_id[$index]) ? $request->batch_id[$index] : null;
-                if (!empty($dcIds)) {
-                    $dcItem = \App\Models\DeliveryNoteItem::whereIn('dc_note_id', $dcIds)
-                        ->where('product_id', $pid)
+                // Link Batches (Lot/Expiry tracking) and handle 1-to-1 DC linking + direct SIN deduction
+                $batchId = !empty($request->batch_id[$index]) ? (int) $request->batch_id[$index] : null;
+                $rawDcItemIds = array_values(array_filter(array_map('intval', explode(',', (string) ($request->dc_item_id[$index] ?? '')))));
+                $hasExplicitDcInput = $request->has('dc_item_id');
+
+                $matchedDcItems = collect();
+                if ($hasDcOnSale || !empty($rawDcItemIds)) {
+                    $unclaimedDcQuery = \App\Models\DeliveryNoteItem::where('product_id', $pid)
                         ->whereNull('sale_item_id')
-                        ->first();
-                    if ($dcItem) {
-                        $dcItem->update(['sale_item_id' => $saleItem->id]);
-                        
-                        // Update delivered_qty on SaleItem to match delivered pcs
-                        $saleItem->update(['delivered_qty' => $totalPieces]);
-                        
-                        // Link the batch deductions to this SaleItem
-                        DB::table('sale_item_batches')
-                            ->where('delivery_note_item_id', $dcItem->id)
-                            ->update(['sale_item_id' => $saleItem->id]);
+                        ->where(function ($q) use ($dcIds, $sale) {
+                            if (!empty($dcIds)) {
+                                $q->whereIn('dc_note_id', $dcIds);
+                            }
+                            if ($sale->id) {
+                                $q->orWhereHas('dcNote', function ($dq) use ($sale) {
+                                    $dq->where('sale_id', $sale->id)->where('status', '!=', 'cancelled');
+                                });
+                            }
+                        });
+
+                    if (!empty($rawDcItemIds)) {
+                        $matchedDcItems = (clone $unclaimedDcQuery)
+                            ->whereIn('id', $rawDcItemIds)
+                            ->orderBy('id', 'asc')
+                            ->get();
+                    } elseif ($normalizedMode === 'so' && !$hasExplicitDcInput) {
+                        // On Sale Order edit without explicit dc_item_id[], re-attach all active partial DC items for this product
+                        $matchedDcItems = (clone $unclaimedDcQuery)
+                            ->orderBy('id', 'asc')
+                            ->get();
+                    } elseif (!$hasExplicitDcInput || !empty($dcIds)) {
+                        // Fallback when importing DCs without explicit dc_item_id[] per row
+                        $singleDci = null;
+                        if ($batchId) {
+                            $singleDci = (clone $unclaimedDcQuery)
+                                ->where('batch_id', $batchId)
+                                ->whereRaw('ABS(total_pieces - ?) < 0.01', [$totalPieces])
+                                ->orderBy('id', 'asc')
+                                ->first();
+                        }
+                        if (!$singleDci) {
+                            $singleDci = (clone $unclaimedDcQuery)
+                                ->whereRaw('ABS(total_pieces - ?) < 0.01', [$totalPieces])
+                                ->orderBy('id', 'asc')
+                                ->first();
+                        }
+                        if (!$singleDci && !empty($dcIds)) {
+                            $singleDci = (clone $unclaimedDcQuery)
+                                ->where('total_pieces', '<=', $totalPieces + 0.01)
+                                ->orderBy('id', 'asc')
+                                ->first();
+                        }
+                        if ($singleDci) {
+                            $matchedDcItems = collect([$singleDci]);
+                        }
                     }
-                } elseif ($hasDcOnSale) {
-                    // Sale has active Delivery Notes: link any unlinked delivery note items to this sale item
-                    $dcItems = \App\Models\DeliveryNoteItem::whereHas('dcNote', function($q) use ($sale) {
-                            $q->where('sale_id', $sale->id)->where('status', '!=', 'cancelled');
-                        })
-                        ->where('product_id', $pid)
-                        ->get();
-                    $totalDelivered = 0;
-                    foreach ($dcItems as $dci) {
-                        $dci->update(['sale_item_id' => $saleItem->id]);
-                        $totalDelivered += (float)$dci->total_pieces;
-                        DB::table('sale_item_batches')
-                            ->where('delivery_note_item_id', $dci->id)
-                            ->update(['sale_item_id' => $saleItem->id]);
-                    }
-                    if ($totalDelivered > 0) {
-                        $saleItem->update(['delivered_qty' => $totalDelivered]);
-                    }
-                } elseif (in_array($normalizedMode, ['sin', 'srn']) && $status === 'post') {
-                    $deductions = \App\Http\Controllers\ProductBatchController::deductFromBatches(
-                        $pid,
-                        $totalPieces,
-                        $saleItem->warehouse_id,
-                        $batchId,
-                        $sale->branch_id
-                    );
-                    if (!empty($deductions[0]['warehouse_id'])) {
-                        $saleItem->update(['warehouse_id' => $deductions[0]['warehouse_id']]);
-                    }
-                    foreach ($deductions as $d) {
-                        DB::table('sale_item_batches')->insert([
-                            'sale_item_id' => $saleItem->id,
-                            'product_batch_id' => $d['batch_id'],
-                            'qty_deducted' => $d['qty'],
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
-                    }
-                } else {
-                    if ($batchId) {
-                        DB::table('sale_item_batches')->insert([
-                            'sale_item_id' => $saleItem->id,
-                            'product_batch_id' => $batchId,
-                            'qty_deducted' => $totalPieces,
-                            'created_at' => now(),
-                            'updated_at' => now(),
-                        ]);
-                    } else {
-                        // Auto-link the first available batch if not explicitly selected
-                        $firstBatch = \App\Models\ProductBatch::where('product_id', $pid)
-                            ->orderBy('exp_date', 'asc')
-                            ->first();
-                        if ($firstBatch) {
-                            DB::table('sale_item_batches')->insert([
-                                'sale_item_id' => $saleItem->id,
-                                'product_batch_id' => $firstBatch->id,
-                                'qty_deducted' => $totalPieces,
-                                'created_at' => now(),
-                                'updated_at' => now(),
+                }
+
+                $deliveredPiecesOnRow = 0.0;
+                $canSwapDcBatch = ($normalizedMode !== 'so' && $matchedDcItems->count() === 1);
+                foreach ($matchedDcItems as $dci) {
+                    $dci->update(['sale_item_id' => $saleItem->id]);
+                    $dciPieces = (float) $dci->total_pieces;
+                    $deliveredPiecesOnRow += $dciPieces;
+
+                    // If user explicitly changed the batch on a 1-to-1 DC-backed SIN row, swap the batch deduction cleanly
+                    if ($canSwapDcBatch && $batchId && $dci->batch_id && $batchId !== (int) $dci->batch_id) {
+                        $oldSibs = DB::table('sale_item_batches')->where('delivery_note_item_id', $dci->id)->get();
+                        if ($oldSibs->isNotEmpty()) {
+                            foreach ($oldSibs as $osib) {
+                                \App\Http\Controllers\ProductBatchController::returnToBatch((int) $osib->product_batch_id, (float) $osib->qty_deducted);
+                            }
+                            DB::table('sale_item_batches')->where('delivery_note_item_id', $dci->id)->delete();
+                        } else {
+                            \App\Http\Controllers\ProductBatchController::returnToBatch((int) $dci->batch_id, $dciPieces);
+                        }
+
+                        $newDeductions = \App\Http\Controllers\ProductBatchController::deductFromBatches(
+                            $pid,
+                            $dciPieces,
+                            (int) ($dci->warehouse_id ?: $saleItem->warehouse_id),
+                            $batchId,
+                            $sale->branch_id
+                        );
+                        $newBatchObj = \App\Models\ProductBatch::find($batchId);
+                        if ($newBatchObj) {
+                            $dci->update([
+                                'batch_id'   => $newBatchObj->id,
+                                'lot_number' => $newBatchObj->batch_number,
+                                'mfg_date'   => $newBatchObj->mfg_date,
+                                'exp_date'   => $newBatchObj->exp_date,
                             ]);
                         }
+                        foreach ($newDeductions as $nd) {
+                            DB::table('sale_item_batches')->insert([
+                                'sale_item_id'          => $saleItem->id,
+                                'delivery_note_item_id' => $dci->id,
+                                'product_batch_id'      => $nd['batch_id'],
+                                'qty_deducted'          => $nd['qty'],
+                                'created_at'            => now(),
+                                'updated_at'            => now(),
+                            ]);
+                        }
+                    } else {
+                        // Preserve the DC item's original batch link (restore if previously missing)
+                        $updatedCount = DB::table('sale_item_batches')
+                            ->where('delivery_note_item_id', $dci->id)
+                            ->update(['sale_item_id' => $saleItem->id]);
+
+                        if ($updatedCount === 0 && $dci->batch_id) {
+                            DB::table('sale_item_batches')->insert([
+                                'sale_item_id'          => $saleItem->id,
+                                'delivery_note_item_id' => $dci->id,
+                                'product_batch_id'      => $dci->batch_id,
+                                'qty_deducted'          => $dciPieces,
+                                'created_at'            => $dci->created_at ?? now(),
+                                'updated_at'            => now(),
+                            ]);
+                        }
+                    }
+                }
+
+                if ($deliveredPiecesOnRow > 0) {
+                    if ($deliveredPiecesOnRow > (float) $totalPieces + 0.01) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'qty' => "Quantity for '{$product->item_name}' ({$totalPieces} pcs) cannot be reduced below already delivered quantity ({$deliveredPiecesOnRow} pcs).",
+                        ]);
+                    }
+                    $saleItem->update(['delivered_qty' => min($totalPieces, $deliveredPiecesOnRow)]);
+                }
+
+                // Deduct or link any remaining direct (non-DC) pieces on this SaleItem
+                $directPieces = max(0.0, (float) $totalPieces - $deliveredPiecesOnRow);
+                if ($directPieces > 0.0001) {
+                    if (in_array($normalizedMode, ['sin', 'srn']) && $status === 'post') {
+                        $deductions = \App\Http\Controllers\ProductBatchController::deductFromBatches(
+                            $pid,
+                            $directPieces,
+                            $saleItem->warehouse_id,
+                            $batchId,
+                            $sale->branch_id
+                        );
+                        if ($deliveredPiecesOnRow <= 0 && !empty($deductions[0]['warehouse_id'])) {
+                            $saleItem->update(['warehouse_id' => $deductions[0]['warehouse_id']]);
+                        }
+                        foreach ($deductions as $d) {
+                            DB::table('sale_item_batches')->insert([
+                                'sale_item_id'          => $saleItem->id,
+                                'delivery_note_item_id' => null,
+                                'product_batch_id'      => $d['batch_id'],
+                                'qty_deducted'          => $d['qty'],
+                                'created_at'            => now(),
+                                'updated_at'            => now(),
+                            ]);
+                        }
+                    } elseif ($batchId) {
+                        // Persist explicitly selected batch while in Draft SO or Un-posted SIN mode
+                        DB::table('sale_item_batches')->insert([
+                            'sale_item_id'          => $saleItem->id,
+                            'delivery_note_item_id' => null,
+                            'product_batch_id'      => $batchId,
+                            'qty_deducted'          => $directPieces,
+                            'created_at'            => now(),
+                            'updated_at'            => now(),
+                        ]);
                     }
                 }
 
@@ -1585,6 +1921,44 @@ class SaleController extends Controller
                 $total_inc_tax += $incTaxAmt;   // sum of WHT rupee amounts
                 $total_adv_tax += $advTaxAmt;   // sum of Adv Tax rupee amounts
                 $total_items += $totalPieces;
+            }
+
+            // Ensure no active Delivery Note item on this Sale was orphaned by deleting an already-dispatched product row
+            if ($sale->id) {
+                $orphanedDcItem = \App\Models\DeliveryNoteItem::with(['product', 'dcNote'])
+                    ->whereNull('sale_item_id')
+                    ->whereHas('dcNote', function ($q) use ($sale) {
+                        $q->where('sale_id', $sale->id)->where('status', '!=', 'cancelled');
+                    })
+                    ->first();
+                if ($orphanedDcItem) {
+                    $pName = $orphanedDcItem->product->item_name ?? ('Product #' . $orphanedDcItem->product_id);
+                    $dcNum = $orphanedDcItem->dcNote->dc_no ?? '';
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'product_id' => "Cannot remove '{$pName}' because it has already been dispatched on Delivery Note #{$dcNum}. Cancel or edit the Delivery Note first.",
+                    ]);
+                }
+            }
+
+            // Dynamically synchronize Sale Order status (draft / in_delivery / delivered) based on delivered quantities
+            if ($normalizedMode === 'so') {
+                $savedItems = SaleItem::where('sale_id', $sale->id)->get();
+                $deliveredRows = 0;
+                $allDelivered = $savedItems->isNotEmpty() && $savedItems->every(function ($si) use (&$deliveredRows) {
+                    if ((float) $si->delivered_qty > 0) {
+                        $deliveredRows++;
+                    }
+                    return (float) $si->total_pieces > 0 && ((float) $si->delivered_qty + 0.01 >= (float) $si->total_pieces);
+                });
+
+                if ($allDelivered) {
+                    $status = 'delivered';
+                } elseif ($deliveredRows > 0) {
+                    $status = 'in_delivery';
+                } else {
+                    $status = ($sale->getOriginal('sale_status') === 'booked') ? 'booked' : 'draft';
+                }
+                $sale->sale_status = $status;
             }
 
             // Update Sale Totals
@@ -1617,22 +1991,24 @@ class SaleController extends Controller
             $sale->total_net    = $invoiceTotal - $total_inc_tax + $total_adv_tax;
             $sale->total_items = $total_items;
 
-            $sale->cash = $request->cash ?? 0;
-            $sale->change = ($sale->cash - $sale->total_net);
-
             // Store Payment Details for Persistence (Draft/Editing)
             $payAccounts = $request->payment_account_id ?? [];
             $payAmounts  = $request->payment_amount ?? [];
             $paymentData = [];
+            $paidTotal   = 0.0;
             foreach($payAccounts as $idx => $accId) {
                 if ($accId && ($payAmounts[$idx] ?? 0) > 0) {
+                    $amt = (float)$payAmounts[$idx];
                     $paymentData[] = [
                         'account_id' => $accId,
-                        'amount' => (float)$payAmounts[$idx]
+                        'amount' => $amt
                     ];
+                    $paidTotal += $amt;
                 }
             }
             $sale->payment_details = $paymentData;
+            $sale->cash = $request->filled('cash') ? (float) $request->cash : $paidTotal;
+            $sale->change = ($sale->cash - $sale->total_net);
 
             // Calculate total_commission on tax-exclusive base (net amount minus GST & Sale Tax)
             if ($sale->commission_percentage !== null && floatval($sale->commission_percentage) > 0) {
@@ -1648,8 +2024,9 @@ class SaleController extends Controller
             if ($status === 'post') {
                 \Log::info('Proceeding to Auto-Receipt & Ledger logic for Sale #'.$sale->invoice_no);
 
-                // 1. DEDUCT STOCK FROM WAREHOUSE (Only for direct sales with no delivery notes)
-                if (in_array($sale->mode, ['sin', 'srn']) && !$request->filled('dc_id') && !$hasDcOnSale) {
+                // 1. DEDUCT STOCK FROM WAREHOUSE for any direct (non-DC) items/quantities
+                //    (handleStockImpact automatically skips DC-delivered quantities via delivered_qty)
+                if (in_array($sale->mode, ['sin', 'srn'])) {
                     $this->handleStockImpact($sale, 'out');
                 }
 
@@ -1756,7 +2133,9 @@ class SaleController extends Controller
             $itemBranchId = $whObj?->branch_id ?? $branchId;
             $productId   = $item->product_id;
             $uomId       = $item->uom_id ?? null;
-            $qtyPieces   = (float) ($item->total_pieces ?? 0);
+            $qtyPieces   = ($type === 'return')
+                ? (float) ($item->total_pieces ?? 0)
+                : max(0.0, (float) ($item->total_pieces ?? 0) - (float) ($item->delivered_qty ?? 0));
 
             if ($qtyPieces <= 0) {
                 continue;
@@ -1877,14 +2256,47 @@ class SaleController extends Controller
 
     private function _getSaleItems($sale)
     {
-        return $sale->items->map(function ($item) {
+        $dcItemsBySaleItem = \App\Models\DeliveryNoteItem::whereHas('dcNote', function ($q) use ($sale) {
+                $q->where('sale_id', $sale->id)->where('status', '!=', 'cancelled');
+            })
+            ->whereNotNull('sale_item_id')
+            ->orderBy('id', 'asc')
+            ->get()
+            ->groupBy('sale_item_id');
+
+        return $sale->items->map(function ($item) use ($dcItemsBySaleItem) {
+            $linkedDcis = $dcItemsBySaleItem->get($item->id, collect());
+            $firstDci = $linkedDcis->first();
+
+            // Resolve batch(es) strictly from this specific SaleItem's batch links or its 1-to-1 DeliveryNoteItem
+            $validLots = $item->batches
+                ->pluck('batch_number')
+                ->map(fn ($lot) => trim((string) $lot))
+                ->filter(fn ($lot) => $lot !== '' && !in_array(strtoupper($lot), ['NO-BATCH', 'NO BATCH', 'DEFAULT', 'N/A', 'NONE', '-']))
+                ->unique()
+                ->values();
+
             $firstBatch = $item->batches->first();
-            if (!$firstBatch) {
-                // Fallback for old sales: pull the oldest available batch for this product
-                $firstBatch = \App\Models\ProductBatch::where('product_id', $item->product_id)
-                    ->orderBy('exp_date', 'asc')
-                    ->first();
+            if (!$firstBatch && $firstDci && $firstDci->batch_id) {
+                $firstBatch = \App\Models\ProductBatch::find($firstDci->batch_id);
             }
+
+            if ($validLots->isNotEmpty()) {
+                $lotNumber = $validLots->implode(', ');
+            } elseif ($firstDci && !empty($firstDci->lot_number)) {
+                $lotNumber = $firstDci->lot_number;
+            } else {
+                $lotNumber = $firstBatch->batch_number ?? '-';
+            }
+
+            if ($firstBatch && $firstBatch->exp_date) {
+                $expDate = $firstBatch->exp_date->format('d/m/Y');
+            } elseif ($firstDci && $firstDci->exp_date) {
+                $expDate = \Carbon\Carbon::parse($firstDci->exp_date)->format('d/m/Y');
+            } else {
+                $expDate = '-';
+            }
+
             return [
                 'product_id' => $item->product_id,
                 'item_name' => ($item->product_name ?? $item->product->item_name ?? 'Item') . ' ' . ($item->product->brand->name ?? ''),
@@ -1895,8 +2307,8 @@ class SaleController extends Controller
                     $factor = (int) ($item->uom_factor ?: (($item->total_pieces > 0 && (float)$item->qty > 0) ? round($item->total_pieces / (float)$item->qty) : 1));
                     return ($factor > 1) ? '1x' . $factor : ($item->product->unit->name ?? 'Piece');
                 })(),
-                'lot_number' => $firstBatch->batch_number ?? '-',
-                'exp_date' => $firstBatch && $firstBatch->exp_date ? $firstBatch->exp_date->format('d/m/Y') : '-',
+                'lot_number' => $lotNumber,
+                'exp_date' => $expDate,
                 'qty' => (int) $item->total_pieces,
                 'qty_box' => (float) $item->qty,
                 'total_pieces' => (int) $item->total_pieces,
@@ -1931,6 +2343,237 @@ class SaleController extends Controller
                 })->toArray(),
             ];
         });
+    }
+
+    /**
+     * Self-healing 1-to-1 resolver for sales that have active Delivery Notes (DCs).
+     * Repairs any orphaned/misaligned DeliveryNoteItem -> SaleItem links and restores
+     * missing sale_item_batches rows (e.g. from earlier edits or SO->SIN conversions),
+     * while deducting any un-deducted direct additions on hybrid DC+Direct posted SINs.
+     */
+    private function syncAndResolveSaleItemBatches(Sale $sale): void
+    {
+        if (!$sale->exists) {
+            return;
+        }
+
+        // Sale Orders (draft / in_delivery / delivered) use multi-DC partial delivery against single SO lines; leave them untouched.
+        if (strtolower((string) $sale->mode) === 'so' || in_array($sale->sale_status, ['draft', 'in_delivery', 'delivered'])) {
+            return;
+        }
+
+        $activeDcs = \App\Models\DeliveryNote::where('sale_id', $sale->id)
+            ->where('status', '!=', 'cancelled')
+            ->with('items')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        if ($activeDcs->isEmpty()) {
+            return;
+        }
+
+        $dcItems = $activeDcs->flatMap(fn ($dc) => $dc->items)->sortBy('id')->values();
+        if ($dcItems->isEmpty()) {
+            return;
+        }
+
+        $saleItems = SaleItem::where('sale_id', $sale->id)->orderBy('id', 'asc')->get();
+        if ($saleItems->isEmpty()) {
+            return;
+        }
+
+        $saleItemsById = $saleItems->keyBy('id');
+
+        // Check if every DC item is already cleanly paired and has its sale_item_batches row
+        $needsRepair = false;
+        foreach ($dcItems as $dci) {
+            $linkedSi = $dci->sale_item_id ? $saleItemsById->get($dci->sale_item_id) : null;
+            if (!$linkedSi || (int) $linkedSi->product_id !== (int) $dci->product_id) {
+                $needsRepair = true;
+                break;
+            }
+            if ($dci->batch_id) {
+                $hasSib = DB::table('sale_item_batches')
+                    ->where('delivery_note_item_id', $dci->id)
+                    ->where('sale_item_id', $linkedSi->id)
+                    ->exists();
+                if (!$hasSib) {
+                    $needsRepair = true;
+                    break;
+                }
+            }
+        }
+
+        if (!$needsRepair) {
+            $dcGroupedBySi = $dcItems->groupBy('sale_item_id');
+            foreach ($saleItems as $si) {
+                $dcSumForSi = (float) $dcGroupedBySi->get($si->id, collect())->sum('total_pieces');
+                if ($dcSumForSi > (float) $si->total_pieces + 0.01 || abs((float) $si->delivered_qty - $dcSumForSi) > 0.01) {
+                    $needsRepair = true;
+                    break;
+                }
+            }
+        }
+
+        DB::transaction(function () use ($sale, $dcItems, $saleItems, $saleItemsById, $needsRepair) {
+            if ($needsRepair) {
+                $dciToSi = [];
+                $siAssignedQty = [];
+                $siLocked1To1 = [];
+
+                foreach ($saleItems as $si) {
+                    $siAssignedQty[$si->id] = 0.0;
+                }
+
+                $dcByProduct = $dcItems->groupBy('product_id');
+                $siByProduct = $saleItems->groupBy('product_id');
+
+                foreach ($dcByProduct as $pid => $pDcis) {
+                    $pSis = $siByProduct->get($pid, collect())->values();
+                    if ($pSis->isEmpty()) {
+                        continue;
+                    }
+
+                    // Pass 1: Keep existing valid 1-to-1 exact-quantity matches
+                    foreach ($pDcis as $dci) {
+                        if ($dci->sale_item_id && isset($saleItemsById[$dci->sale_item_id])) {
+                            $candSi = $saleItemsById[$dci->sale_item_id];
+                            if (
+                                (int) $candSi->product_id === (int) $pid
+                                && empty($siLocked1To1[$candSi->id])
+                                && abs((float) $candSi->total_pieces - (float) $dci->total_pieces) < 0.01
+                            ) {
+                                $dciToSi[$dci->id] = $candSi->id;
+                                $siAssignedQty[$candSi->id] += (float) $dci->total_pieces;
+                                $siLocked1To1[$candSi->id] = true;
+                            }
+                        }
+                    }
+
+                    // Pass 2: Pair remaining DC items by exact quantity match in chronological order
+                    foreach ($pDcis as $dci) {
+                        if (isset($dciToSi[$dci->id])) {
+                            continue;
+                        }
+                        foreach ($pSis as $candSi) {
+                            if (!empty($siLocked1To1[$candSi->id]) || $siAssignedQty[$candSi->id] > 0) {
+                                continue;
+                            }
+                            if (abs((float) $candSi->total_pieces - (float) $dci->total_pieces) < 0.01) {
+                                $dciToSi[$dci->id] = $candSi->id;
+                                $siAssignedQty[$candSi->id] += (float) $dci->total_pieces;
+                                $siLocked1To1[$candSi->id] = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // Pass 3: Pair any remaining DC items into SaleItems that have enough remaining capacity
+                    foreach ($pDcis as $dci) {
+                        if (isset($dciToSi[$dci->id])) {
+                            continue;
+                        }
+                        foreach ($pSis as $candSi) {
+                            $remCap = (float) $candSi->total_pieces - $siAssignedQty[$candSi->id];
+                            if ($remCap + 0.01 >= (float) $dci->total_pieces) {
+                                $dciToSi[$dci->id] = $candSi->id;
+                                $siAssignedQty[$candSi->id] += (float) $dci->total_pieces;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                // Persist repaired DC item links and sale_item_batches
+                foreach ($dcItems as $dci) {
+                    $targetSiId = $dciToSi[$dci->id] ?? null;
+                    if ((int) ($dci->sale_item_id ?? 0) !== (int) ($targetSiId ?? 0)) {
+                        \App\Models\DeliveryNoteItem::where('id', $dci->id)->update(['sale_item_id' => $targetSiId]);
+                    }
+
+                    $updatedSib = DB::table('sale_item_batches')
+                        ->where('delivery_note_item_id', $dci->id)
+                        ->update(['sale_item_id' => $targetSiId]);
+
+                    if ($updatedSib === 0 && $targetSiId && $dci->batch_id) {
+                        DB::table('sale_item_batches')->insert([
+                            'sale_item_id'          => $targetSiId,
+                            'delivery_note_item_id' => $dci->id,
+                            'product_batch_id'      => $dci->batch_id,
+                            'qty_deducted'          => (float) $dci->total_pieces,
+                            'created_at'            => $dci->created_at ?? now(),
+                            'updated_at'            => now(),
+                        ]);
+                    }
+                }
+
+                foreach ($saleItems as $si) {
+                    $expectedDeliv = min((float) $si->total_pieces, $siAssignedQty[$si->id] ?? 0.0);
+                    if (abs((float) $si->delivered_qty - $expectedDeliv) > 0.01) {
+                        SaleItem::where('id', $si->id)->update(['delivered_qty' => $expectedDeliv]);
+                        $si->delivered_qty = $expectedDeliv;
+                    }
+                }
+            }
+
+            // Heal any direct-added items on an already-posted hybrid SIN that missed batch/warehouse deduction
+            if ($sale->sale_status === 'post' && in_array(strtolower((string) ($sale->mode ?? 'sin')), ['sin', 'srn'])) {
+                $freshItems = SaleItem::where('sale_id', $sale->id)->orderBy('id', 'asc')->get();
+                foreach ($freshItems as $si) {
+                    $directPieces = max(0.0, (float) $si->total_pieces - (float) $si->delivered_qty);
+                    if ($directPieces <= 0.01) {
+                        continue;
+                    }
+
+                    $hasDirectBatchRow = DB::table('sale_item_batches')
+                        ->where('sale_item_id', $si->id)
+                        ->whereNull('delivery_note_item_id')
+                        ->exists();
+
+                    if (!$hasDirectBatchRow) {
+                        try {
+                            $resolvedWhId = (int) ($si->warehouse_id ?: (\App\Models\Warehouse::where('branch_id', $sale->branch_id)->value('id') ?? \App\Models\Warehouse::value('id') ?? 1));
+                            $deductions = \App\Http\Controllers\ProductBatchController::deductFromBatches(
+                                (int) $si->product_id,
+                                $directPieces,
+                                $resolvedWhId,
+                                null,
+                                (int) ($sale->branch_id ?: 1)
+                            );
+                            foreach ($deductions as $d) {
+                                DB::table('sale_item_batches')->insert([
+                                    'sale_item_id'          => $si->id,
+                                    'delivery_note_item_id' => null,
+                                    'product_batch_id'      => $d['batch_id'],
+                                    'qty_deducted'          => $d['qty'],
+                                    'created_at'            => now(),
+                                    'updated_at'            => now(),
+                                ]);
+                            }
+
+                            $whObj = Warehouse::find($resolvedWhId);
+                            $itemBranchId = $whObj?->branch_id ?? ($sale->branch_id ?: 1);
+                            StockService::debit((int) $si->product_id, $si->uom_id ?? null, $resolvedWhId, (int) $itemBranchId, $directPieces);
+                            DB::table('stock_movements')->insert([
+                                'product_id' => $si->product_id,
+                                'type'       => 'out',
+                                'qty'        => -$directPieces,
+                                'ref_type'   => 'sale',
+                                'ref_id'     => $sale->id,
+                                'note'       => 'Sale Posted #' . $sale->invoice_no,
+                                'created_at' => now(),
+                                'updated_at' => now(),
+                            ]);
+                        } catch (\Throwable $e) {
+                            \Log::warning("Auto-heal direct item batch/stock skipped for SaleItem #{$si->id}: " . $e->getMessage());
+                        }
+                    }
+                }
+            }
+        });
+
+        $sale->unsetRelation('items');
+        $sale->load(['items.batches', 'items.product.unit', 'items.product.brand']);
     }
 
     /**

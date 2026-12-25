@@ -438,10 +438,12 @@
 
                 @php 
                     $isPO = ($purchase->status_purchase == 'draft');
+                    $isGstEnabled = (bool) ($purchase->is_gst_invoice || (float)($purchase->total_gst ?? 0) > 0 || (float)($purchase->wht_amount ?? 0) > 0 || (float)($purchase->adv_tax_amount ?? 0) > 0);
+                    $isHsEnabled  = (bool) ($purchase->enable_hs_code ?? 1);
                 @endphp
                 <form id="purchaseForm" action="{{ route('store.Purchase') }}" method="POST" autocomplete="off">
                     @csrf
-                    <input type="hidden" id="action" name="action" value="save_only">
+                    <input type="hidden" id="action" name="action" value="{{ $isPO ? 'save_only' : 'approved' }}">
                     <input type="hidden" id="draft_id_input" name="draft_id" value="{{ $purchase->id }}">
                     <input type="hidden" name="branch_id" value="{{ $branchId }}">
 
@@ -607,16 +609,16 @@
                                             <div class="mt-auto bg-light p-3 rounded border">
                                                 <div class="d-flex flex-column gap-2">
                                                     <div class="form-check form-switch d-flex align-items-center gap-2 mb-0">
-                                                        <input class="form-check-input mt-0" type="checkbox" id="gst_invoice" name="is_gst_invoice" {{ $purchase->is_gst_invoice ? 'checked' : '' }} style="width: 2.2em; height: 1.1em; cursor:pointer;">
+                                                        <input class="form-check-input mt-0" type="checkbox" id="gst_invoice" name="is_gst_invoice" value="1" {{ $isGstEnabled ? 'checked' : '' }} style="width: 2.2em; height: 1.1em; cursor:pointer;">
                                                         <label class="form-check-label fw-bold text-dark compact-lbl" for="gst_invoice">GST INVOICE</label>
                                                     </div>
                                                     <div class="form-check form-switch d-flex align-items-center gap-2 mb-0">
-                                                        <input class="form-check-input mt-0" type="checkbox" id="enable_hs_code" name="enable_hs_code" checked style="width: 2.2em; height: 1.1em; cursor:pointer;">
+                                                        <input class="form-check-input mt-0" type="checkbox" id="enable_hs_code" name="enable_hs_code" value="1" {{ $isHsEnabled ? 'checked' : '' }} style="width: 2.2em; height: 1.1em; cursor:pointer;">
                                                         <label class="form-check-label fw-bold text-dark compact-lbl" for="enable_hs_code">ENABLE HS CODE</label>
                                                     </div>
                                                 </div>
                                                 <div class="text-muted mt-2" style="font-size: 11px; font-weight: 600;">
-                                                    STATUS: <span class="text-primary">UN-POSTED</span>
+                                                    STATUS: <span class="text-primary">{{ strtoupper($purchase->status_purchase) }}</span>
                                                 </div>
                                             </div>
                                     </div>
@@ -672,17 +674,53 @@
                                     </thead>
                                     <tbody id="purchaseItems">
                                         @foreach($purchase->items as $item)
+                                          @php
+                                              $itemPpb = (float)($item->pieces_per_box ?: ($item->uom_factor ?: ($item->product->pieces_per_box ?? 1)));
+                                              if ($itemPpb <= 0) $itemPpb = 1;
+                                              $baseFactor = (float)($item->product->pieces_per_box ?? 1);
+                                              if ($baseFactor <= 0) $baseFactor = 1;
+                                              $hasMatchingUom = false;
+
+                                              // Safely split legacy decimal box.piece without trailing-zero truncation
+                                              $rawQtyStr = trim((string)($item->qty ?? '0'));
+                                              $qtyClean = str_contains($rawQtyStr, '.') ? rtrim(rtrim($rawQtyStr, '0'), '.') : $rawQtyStr;
+                                              if ($qtyClean === '') $qtyClean = '0';
+                                              $dispLoose = (float)($item->loose_qty ?? 0);
+                                              if (str_contains($qtyClean, '.') && !in_array($item->size_mode ?? '', ['by_m2', 'by_size'], true)) {
+                                                  [$qBoxPart, $qPiecePart] = array_pad(explode('.', $qtyClean, 2), 2, '0');
+                                                  $dispBoxes = (int) $qBoxPart;
+                                                  $dispLoose += (int) $qPiecePart;
+                                              } else {
+                                                  $dispBoxes = (float) $qtyClean;
+                                              }
+
+                                              $rowDiscVal  = (float)($item->item_discount ?? 0);
+                                              $rowDiscType = $item->item_discount_type ?? 'amount';
+                                              $rowSubDisp  = (float)($item->line_total ?? 0);
+                                              $rowGstPct   = (float)($item->gst_percent ?? 0);
+                                              $rowGstAmt   = (float)($item->gst_amount ?? 0);
+                                              $rowItPct    = (float)($item->it_percent ?? 0);
+                                              $rowAdvPct   = (float)($item->adv_tax_percent ?? 0);
+                                              $rowItAmt    = $rowSubDisp * ($rowItPct / 100);
+                                              $rowAdvAmt   = ($rowSubDisp + $rowGstAmt) * ($rowAdvPct / 100);
+                                              $rowNetDisp  = $rowSubDisp + $rowGstAmt - $rowItAmt + $rowAdvAmt;
+
+                                              $dispMfg = $item->mfg_date ? date('Y-m-d', strtotime($item->mfg_date)) : ($item->batch && $item->batch->mfg_date ? date('Y-m-d', strtotime($item->batch->mfg_date)) : '');
+                                              $dispExp = $item->exp_date ? date('Y-m-d', strtotime($item->exp_date)) : ($item->batch && $item->batch->exp_date ? date('Y-m-d', strtotime($item->batch->exp_date)) : '');
+                                              $rawLotVal = $item->batch_no ?? ($item->batch->batch_number ?? '');
+                                              $dispLot = in_array(strtoupper(trim((string)$rawLotVal)), ['NO-BATCH', 'NO BATCH']) ? '' : $rawLotVal;
+                                          @endphp
                                           <tr class="item-row">
                                             <td>
                                                 <input type="hidden" name="product_id[]" class="item-id" value="{{ $item->product_id }}">
                                                 <input type="text" name="item_code[]" class="form-control bg-transparent border-0 px-0 item-code" readonly value="{{ $item->product->item_code ?? '' }}">
                                             </td>
                                             <td class="hs-code-col">
-                                                <input type="text" name="hs_code[]" class="form-control bg-transparent border-0 px-0 item-hs-code" readonly value="{{ $item->hs_code }}">
+                                                <input type="text" name="hs_code[]" class="form-control bg-transparent border-0 px-0 item-hs-code" readonly value="{{ $item->hs_code ?: ($item->product->hs_code ?? '') }}">
                                             </td>
                                             <td style="font-weight:600; color:#334155;">
                                                 <input type="hidden" name="item_name[]" class="item-name" value="{{ $item->product->item_name ?? '' }}">
-                                                <input type="hidden" name="size_mode[]" class="size-mode" value="{{ $item->product->size_mode ?? 'by_pieces' }}">
+                                                <input type="hidden" name="size_mode[]" class="size-mode" value="{{ $item->size_mode ?: ($item->product->size_mode ?? 'by_pieces') }}">
                                                 <button type="button" class="product-select-btn has-value"
                                                     title="{{ $item->product->item_name ?? '' }} ({{ $item->product->item_code ?? '' }})">
                                                     {{ $item->product->item_name ?? 'Select Product' }}<br>
@@ -692,11 +730,6 @@
                                             </td>
                                             <input type="hidden" name="item_warehouse_id[]" class="item-warehouse" value="{{ $item->warehouse_id ?? $purchase->warehouse_id }}">
                                             <td>
-                                                @php
-                                                    $itemPpb = (float)($item->pieces_per_box ?: ($item->uom_factor ?: ($item->product->pieces_per_box ?? 1)));
-                                                    $baseFactor = (float)($item->product->pieces_per_box ?? 1);
-                                                    $hasMatchingUom = false;
-                                                @endphp
                                                 <select name="uom_id[]" class="form-select item-uom-select row-input" style="min-width:120px;">
                                                     <option value="" data-factor="{{ $baseFactor }}" {{ (!$item->uom_id && $itemPpb == $baseFactor) ? 'selected' : '' }}>-- Base --</option>
                                                     @if($item->product && $item->product->packings)
@@ -721,8 +754,8 @@
                                             </td>
                                             <td>
                                                 <div class="d-flex gap-1">
-                                                    <input type="number" step="any" name="qty[]" class="form-control quantity text-end fw-bold row-input" style="background:#eff6ff;" value="{{ (float)$item->qty }}" min="0" title="Cartons/Kits">
-                                                    <input type="number" step="any" name="loose_qty[]" class="form-control loose_qty text-end row-input" style="background:#f0f9ff; border-color:#bae6fd;" value="{{ (float)$item->loose_qty }}" min="0" title="Loose Pieces">
+                                                    <input type="number" step="any" name="qty[]" class="form-control quantity text-end fw-bold row-input" style="background:#eff6ff;" value="{{ $dispBoxes }}" min="0" title="Cartons/Kits">
+                                                    <input type="number" step="any" name="loose_qty[]" class="form-control loose_qty text-end row-input" style="background:#f0f9ff; border-color:#bae6fd;" value="{{ $dispLoose }}" min="0" title="Loose Pieces">
                                                 </div>
                                             </td>
                                             <td>
@@ -731,44 +764,44 @@
                                             <td><input type="number" step="any" name="price[]" class="form-control price text-end row-input" value="{{ (float)$item->price }}" ></td>
                                             <td>
                                                 <div class="input-group input-group-sm shadow-sm" style="width: 100%; min-width: 160px;">
-                                                    <input type="number" step="any" name="item_discount[]" class="form-control item_discount text-end row-input" value="{{ (float)$item->discount }}">
-                                                    <button type="button" class="btn btn-sm btn-outline-primary disc-type-toggle p-1" data-type="{{ $item->discount_type ?? 'amount' }}" style="width: 32px; font-size: 0.7rem; font-weight: 700;">{{ ($item->discount_type ?? 'amount') == 'percent' ? '%' : 'Rs' }}</button>
-                                                    <input type="hidden" name="item_discount_type[]" class="item_discount_type" value="{{ $item->discount_type ?? 'amount' }}">
+                                                    <input type="number" step="any" name="item_discount[]" class="form-control item_discount text-end row-input" value="{{ $rowDiscVal }}">
+                                                    <button type="button" class="btn btn-sm {{ $rowDiscType === 'percent' ? 'btn-primary text-white' : 'btn-outline-primary' }} disc-type-toggle p-1" data-type="{{ $rowDiscType }}" style="width: 32px; font-size: 0.7rem; font-weight: 700;">{{ $rowDiscType === 'percent' ? '%' : 'Rs' }}</button>
+                                                    <input type="hidden" name="item_discount_type[]" class="item_discount_type" value="{{ $rowDiscType }}">
                                                 </div>
                                             </td>
-                                            <td><input type="text" name="sub_total[]" class="form-control row-sub-total text-end" readonly value="{{ (float)$item->subtotal }}"></td>
+                                            <td><input type="text" name="sub_total[]" class="form-control row-sub-total text-end" readonly value="{{ number_format($rowSubDisp, 2, '.', '') }}"></td>
                                             @if(!$isPO)
                                             <td class="tax-col">
                                                 <div class="input-group input-group-sm">
-                                                    <input type="number" step="any" name="gst_percent[]" class="form-control gst text-end row-input" value="{{ (float)$item->gst_percent }}">
+                                                    <input type="number" step="any" name="gst_percent[]" class="form-control gst text-end row-input" value="{{ $rowGstPct }}">
                                                     <span class="input-group-text p-1">%</span>
                                                 </div>
                                             </td>
-                                            <td class="tax-col"><input type="text" class="form-control gst-amount-display text-end" value="{{ (float)$item->gst_amount }}" readonly tabindex="-1" style="background:#f8fafc;">
-                                                <input type="hidden" name="gst_amount[]" class="gst-amount-row" value="{{ (float)$item->gst_amount }}">
+                                            <td class="tax-col"><input type="text" class="form-control gst-amount-display text-end" value="{{ number_format($rowGstAmt, 2, '.', '') }}" readonly tabindex="-1" style="background:#f8fafc;">
+                                                <input type="hidden" name="gst_amount[]" class="gst-amount-row" value="{{ number_format($rowGstAmt, 2, '.', '') }}">
                                             </td>
-                                            <td class="tax-col"><input type="number" step="any" name="it_percent[]" class="form-control inc-tax text-end row-input" value="{{ (float)$item->it_percent }}"></td>
+                                            <td class="tax-col"><input type="number" step="any" name="it_percent[]" class="form-control inc-tax text-end row-input" value="{{ $rowItPct }}"></td>
                                             <td class="tax-col">
                                                 <div class="input-group input-group-sm shadow-sm" style="width: 100%; min-width: 110px;">
-                                                    <input type="number" step="any" class="form-control adv-tax-val text-end row-input" value="{{ (float)$item->adv_tax_percent }}">
+                                                    <input type="number" step="any" class="form-control adv-tax-val text-end row-input" value="{{ $rowAdvPct }}">
                                                     <button type="button" class="btn btn-sm btn-primary text-dark adv-tax-type-toggle p-1" data-type="percent" style="width: 32px; font-size: 0.7rem; font-weight: 700;">%</button>
                                                     <input type="hidden" class="adv-tax-type" value="percent">
-                                                    <input type="hidden" name="adv_tax_percent[]" class="adv-tax" value="{{ (float)$item->adv_tax_percent }}">
+                                                    <input type="hidden" name="adv_tax_percent[]" class="adv-tax" value="{{ $rowAdvPct }}">
                                                 </div>
                                             </td>
-                                            <td class="tax-col"><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ (float)$item->total_amount }}"></td>
-                                            <td><input type="date" name="mfg_date[]" class="form-control text-secondary row-input" value="{{ $item->mfg_date ? date('Y-m-d', strtotime($item->mfg_date)) : '' }}"></td>
-                                            <td><input type="date" name="expiry[]" class="form-control text-secondary row-input" value="{{ $item->exp_date ? date('Y-m-d', strtotime($item->exp_date)) : '' }}"></td>
-                                            <td><input type="text" name="lot_no[]" class="form-control text-center row-input" value="{{ $item->batch_no ?? '' }}"></td>
+                                            <td class="tax-col"><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ number_format($rowNetDisp, 2, '.', '') }}"></td>
+                                            <td><input type="date" name="mfg_date[]" class="form-control text-secondary row-input" value="{{ $dispMfg }}"></td>
+                                            <td><input type="date" name="expiry[]" class="form-control text-secondary row-input" value="{{ $dispExp }}"></td>
+                                            <td><input type="text" name="lot_no[]" class="form-control text-center row-input" value="{{ $dispLot }}"></td>
                                             @else
-                                            <td><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ (float)$item->subtotal }}"></td>
-                                            <input type="hidden" name="gst_percent[]" value="0">
-                                            <input type="hidden" name="gst_amount[]" value="0">
-                                            <input type="hidden" name="it_percent[]" value="0">
-                                            <input type="hidden" name="adv_tax_percent[]" value="0">
-                                            <input type="hidden" name="mfg_date[]" value="">
-                                            <input type="hidden" name="expiry[]" value="">
-                                            <input type="hidden" name="lot_no[]" value="">
+                                            <td><input type="text" name="total[]" class="form-control row-net-total input-highlight text-end" readonly value="{{ number_format($rowSubDisp, 2, '.', '') }}"></td>
+                                            <input type="hidden" name="gst_percent[]" value="{{ $rowGstPct }}">
+                                            <input type="hidden" name="gst_amount[]" value="{{ $rowGstAmt }}">
+                                            <input type="hidden" name="it_percent[]" value="{{ $rowItPct }}">
+                                            <input type="hidden" name="adv_tax_percent[]" value="{{ $rowAdvPct }}">
+                                            <input type="hidden" name="mfg_date[]" value="{{ $dispMfg }}">
+                                            <input type="hidden" name="expiry[]" value="{{ $dispExp }}">
+                                            <input type="hidden" name="lot_no[]" value="{{ $dispLot }}">
                                             @endif
                                             <td style="text-align:center;">
                                                 <button type="button" class="btn-erp-danger-ghost remove-row" title="Remove Item"><i class="bi bi-x-circle-fill"></i></button>
@@ -921,17 +954,21 @@
                                             id="total_row_disc" readonly tabindex="-1" value="0.00">
                                     </div>
 
+                                    @php
+                                        $billDiscVal  = (float)($purchase->discount ?? 0);
+                                        $billDiscType = $purchase->discount_type ?? 'amount';
+                                    @endphp
                                     <div class="summary-row align-items-center py-2">
                                         <span class="summary-label">Bill Discount</span>
                                         <div class="input-group shadow-sm w-50">
                                             <input type="number" step="any"
                                                 class="form-control form-control-sm text-end input_summary"
-                                                id="sum_discount" name="discount" value="0.00" placeholder="0.00">
-                                            <button type="button" class="btn btn-sm btn-outline-primary disc-type-toggle-bill" 
-                                                id="bill_disc_type_btn" data-type="amount" style="font-size: 0.75rem; font-weight: 700; width: 45px;">
-                                                Rs
+                                                id="sum_discount" name="discount" value="{{ $billDiscVal }}" placeholder="0.00">
+                                            <button type="button" class="btn btn-sm {{ $billDiscType === 'percent' ? 'btn-primary text-white' : 'btn-outline-primary' }} disc-type-toggle-bill" 
+                                                id="bill_disc_type_btn" data-type="{{ $billDiscType }}" style="font-size: 0.75rem; font-weight: 700; width: 45px;">
+                                                {{ $billDiscType === 'percent' ? '%' : 'Rs' }}
                                             </button>
-                                            <input type="hidden" name="bill_discount_type" id="bill_discount_type" value="amount">
+                                            <input type="hidden" name="bill_discount_type" id="bill_discount_type" value="{{ $billDiscType }}">
                                         </div>
                                     </div>
 
@@ -940,14 +977,14 @@
                                         <input type="text"
                                             class="form-control form-control-sm text-end w-50 bg-transparent border-0 summary-value"
                                             name="subtotal" id="summary_sub_total" readonly tabindex="-1"
-                                            value="0.00">
+                                            value="{{ number_format((float)($purchase->subtotal ?? 0), 2, '.', '') }}">
                                     </div>
 
                                     <div class="summary-row py-2">
                                         <span class="summary-label">Freight Charges</span>
-                                        <input type="number"
+                                        <input type="number" step="any"
                                             class="form-control form-control-sm text-end w-50 input_summary"
-                                            name="freight_charges" id="sum_freight" value="0.00">
+                                            name="freight_charges" id="sum_freight" value="{{ (float)($purchase->freight_charges ?? 0) }}">
                                     </div>
 
                                     <div class="summary-row py-2">
@@ -955,9 +992,9 @@
                                             <span class="summary-label">Bilti Expenses</span>
                                             <small class="text-muted" style="font-size: 0.65rem;">(Added to cost)</small>
                                         </div>
-                                        <input type="number"
+                                        <input type="number" step="any"
                                             class="form-control form-control-sm text-end w-50 input_summary"
-                                            name="extra_cost" id="sum_expense" value="0.00">
+                                            name="extra_cost" id="sum_expense" value="{{ (float)($purchase->extra_cost ?? 0) }}">
                                     </div>
 
                                     @if(!$isPO)
@@ -999,13 +1036,12 @@
                                             <input type="text"
                                                 class="form-control bg-transparent border-0 p-0 text-end summary-total-value input-highlight"
                                                 id="final_net_total" name="net_amount" readonly tabindex="-1"
-                                                value="0.00">
+                                                value="{{ number_format((float)($purchase->net_amount ?? 0), 2, '.', '') }}">
                                         </div>
                                     </div>
 
                                     <!-- Action Buttons -->
                                     <div class="d-grid gap-2 mt-4 mt-xl-5">
-                                        <input type="hidden" name="action" value="{{ $isPO ? 'save_only' : 'post' }}">
                                         @if($isPO)
                                         <button type="button"
                                             class="btn-erp btn-erp-primary justify-content-center shadow-lg pt-3 pb-3"
@@ -1013,6 +1049,11 @@
                                             <i class="bi bi-save-fill"></i> UPDATE PURCHASE ORDER
                                         </button>
                                         @else
+                                        <button type="button"
+                                            class="btn-erp btn-erp-secondary justify-content-center shadow-sm pt-2 pb-2"
+                                            id="btnSaveOnly" style="font-size: 0.95rem;">
+                                            <i class="bi bi-save"></i> UPDATE DRAFT (KEEP UN-POSTED)
+                                        </button>
                                         <button type="button"
                                             class="btn-erp btn-erp-success justify-content-center shadow-lg pt-3 pb-3"
                                             id="btnConfirm" style="font-size: 1.1rem;">
@@ -1022,8 +1063,8 @@
                                     </div>
                                     <div class="mt-3 text-center">
                                         <div class="form-check form-check-inline">
-                                            <input class="form-check-input" type="checkbox" id="printPreview" checked>
-                                            <label class="form-check-label text-muted small" for="printPreview">Auto-print
+                                            <input class="form-check-input" type="checkbox" id="printPreviewSummary" checked onchange="$('#printPreview').prop('checked', this.checked);">
+                                            <label class="form-check-label text-muted small" for="printPreviewSummary">Auto-print
                                                 receipt</label>
                                         </div>
                                     </div>
@@ -1253,7 +1294,7 @@
                 'X-CSRF-TOKEN': $('meta[name="csrf-token"]').attr('content')
             }
         });
-        function toggleGstFields() {
+        function toggleGstFields(isUserChange = false) {
             let isGst = $('#gst_invoice').is(':checked');
             if (isGst) {
                 $('.gst, .inc-tax, .adv-tax-val').prop('readonly', false).css('background', '');
@@ -1263,7 +1304,9 @@
                     $(this).find('.row-net-total').closest('td').show();
                 });
             } else {
-                $('.gst, .inc-tax, .adv-tax-val, .adv-tax').val(0);
+                if (isUserChange) {
+                    $('.gst, .inc-tax, .adv-tax-val, .adv-tax').val(0);
+                }
                 $('.gst, .inc-tax, .adv-tax-val').prop('readonly', true).css('background', '#e9ecef');
                 $('.tax-col, .tax-summary-row').hide();
                 $('.item-row').each(function() {
@@ -1282,10 +1325,8 @@
         }
 
         $('#gst_invoice').on('change', function() {
-            toggleGstFields();
+            toggleGstFields(true);
         });
-        
-        setTimeout(toggleGstFields, 500);
 
         // Vendor Modal Logic (Moved higher for reliability)
         $('#searchVendors').on('input', function() {
@@ -1357,41 +1398,11 @@
             e.preventDefault();
         });
 
-        // AJAX Form Submission
+        // AJAX Form Submission (Save PO or Save Un-posted GRN Draft)
         $('#btnSaveOnly').click(function(e) {
             e.preventDefault();
 
-            // Check for empty rows and mandatory fields (Expiry, MFG, Lot)
-            let validationErrors = [];
-            @if(!$isPO)
-            $('#purchaseItems tr').each(function(index) {
-                let pid = $(this).find('.item-id').val();
-                if (pid) {
-                    let mfg = $(this).find('input[name="mfg_date[]"]').val();
-                    let exp = $(this).find('input[name="expiry[]"]').val();
-                    let lot = $(this).find('input[name="lot_no[]"]').val();
-                    let name = $(this).find('.item-name').val();
-
-                    if (!mfg) validationErrors.push(
-                        `Row ${index + 1} (${name}): Mfg Date is required.`);
-                    if (!exp) validationErrors.push(
-                        `Row ${index + 1} (${name}): Expiry Date is required.`);
-                    if (!lot || lot.trim() === '') validationErrors.push(
-                        `Row ${index + 1} (${name}): Lot Number is required.`);
-                }
-            });
-            @endif
-
-            if (validationErrors.length > 0) {
-                Swal.fire({
-                    icon: 'error',
-                    title: 'Incomplete Item Data!',
-                    html: `<ul class="text-start">${validationErrors.map(e => `<li>${e}</li>`).join('')}</ul>`,
-                });
-                return;
-            }
-
-            // Check for duplicate lots
+            // Check for duplicate lots within the same document
             let duplicateLots = getDuplicateLots();
             if (duplicateLots.length > 0) {
                 let dupeList = duplicateLots.map(d => `<li><strong>${d.name}</strong>: ${d.lot}</li>`)
@@ -1415,18 +1426,14 @@
                 method: "POST",
                 data: $('#purchaseForm').serialize(),
                 success: function(response) {
-                    if (response.invoice_url && response.print_preview && $('#action')
-                        .val() !== 'save_only') {
-                        window.open(response.invoice_url, '_blank');
-                    }
                     Swal.fire({
                         icon: 'success',
-                        title: 'Draft Saved!',
-                        text: 'Purchase saved as draft successfully.',
+                        title: 'Updated Successfully!',
+                        text: "{{ $isPO ? 'Purchase Order updated successfully.' : 'Un-posted GRN updated successfully.' }}",
                         timer: 1500,
                         showConfirmButton: false
                     }).then(() => {
-                        window.location.href = "{{ $isPO ? route('purchase.order.index') : route('Purchase.home') }}";
+                        window.location.href = response.redirect_url || "{{ $isPO ? route('purchase.order.index') : route('purchase.grn.index') }}";
                     });
                 },
                 error: function(xhr) {
@@ -1551,7 +1558,7 @@
                             }).then(() => {
                                 window.location.href = response
                                     .redirect_url ||
-                                    "{{ route('Purchase.home') }}";
+                                    "{{ route('purchase.grn.index') }}";
                             });
                         },
                         error: function(xhr) {
@@ -1690,6 +1697,7 @@
 
             $('#purchaseItems tr').each(function() {
                 const $row = $(this);
+                recalcRow($row);
                 const pack = parseFloat($row.find('.item-uom').val()) || 1;
                 const sizeMode = $row.find('.size-mode').val() || 'by_cartons';
 
@@ -2432,6 +2440,8 @@
             $('#btn_import_po').prop('disabled', false).attr('title', 'Import products from PO');
         }
 
+        toggleGstFields(false);
+        calcTotalPaid();
         recalcSummary();
 
         // HS Code Toggle Logic
