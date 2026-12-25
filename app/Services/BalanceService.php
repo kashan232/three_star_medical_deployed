@@ -814,6 +814,61 @@ class BalanceService
     }
 
     /**
+     * Get or create the "Rental Income" account ID for the branch.
+     */
+    public function getRentalIncomeAccountId(?int $branchId = null): ?int
+    {
+        if ($branchId === null && auth()->check()) {
+            $branchId = auth()->user()->getBranchId();
+        }
+        $branchId = $branchId ?? 1;
+
+        $account = Account::where('branch_id', $branchId)
+            ->where('status', 1)
+            ->where(function ($q) {
+                $q->where('account_code', '4-02-001')
+                    ->orWhereRaw('LOWER(TRIM(title)) = ?', ['rental income']);
+            })
+            ->orderBy('id')
+            ->first();
+
+        if (! $account) {
+            $head = AccountHead::where('branch_id', $branchId)
+                ->where(function ($q) {
+                    $q->whereRaw('LOWER(TRIM(name)) = ?', ['income'])
+                        ->orWhere('type', 'Revenue')
+                        ->orWhere('code', '4-00');
+                })
+                ->orderBy('id')
+                ->first();
+
+            if (! $head) {
+                $head = AccountHead::create([
+                    'branch_id' => $branchId,
+                    'name'      => 'Income',
+                    'code'      => '4-00',
+                    'type'      => 'Revenue',
+                    'level'     => 1,
+                ]);
+            }
+
+            $account = Account::create([
+                'branch_id'       => $branchId,
+                'head_id'         => $head->id,
+                'title'           => 'Rental Income',
+                'account_code'    => '4-02-001',
+                'type'            => 'Credit',
+                'opening_balance' => 0,
+                'current_balance' => 0,
+                'status'          => 1,
+                'is_active'       => 1,
+            ]);
+        }
+
+        return $account?->id;
+    }
+
+    /**
      * Format balance with Dr/Cr indicator
      */
     public static function formatBalance(float $balance): string

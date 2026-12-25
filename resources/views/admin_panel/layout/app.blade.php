@@ -784,6 +784,8 @@
                                                         class="fa-solid fa-hand-holding-usd text-success"></i> Cash Receiving (CRV)</a></li>
                                             <li><a href="{{ route('vouchers.list', 'brv') }}"><i
                                                         class="fa-solid fa-university text-primary"></i> Bank Receiving (BRV)</a></li>
+                                            <li><a href="{{ route('rent.receipts.index') }}"><i
+                                                        class="fa-solid fa-building text-info"></i> Rent Receiving</a></li>
                                         @endcan
                                         @can('payment.voucher.view')
                                             <li><a href="{{ route('vouchers.list', 'cpv') }}"><i

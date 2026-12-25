@@ -31,6 +31,7 @@ use App\Http\Controllers\WarehouseController;
 use App\Http\Controllers\WarehouseStockController;
 use App\Http\Controllers\ZoneController;
 use App\Http\Controllers\ChequeController;
+use App\Http\Controllers\RentReceiptController;
 use Illuminate\Support\Facades\Route;
 
 // kashan connected
@@ -440,6 +441,12 @@ Route::middleware('auth')->group(function () {
     Route::put('/vouchers/update-record/{id}', [VoucherController::class, 'updateVoucherAction'])->name('vouchers.update_action');
     Route::delete('/vouchers/destroy/{id}', [VoucherController::class, 'destroyVoucherAction'])->name('vouchers.destroy_action');
     Route::get('/vouchers/print-unified/{id}', [VoucherController::class, 'unifiedPrint'])->name('vouchers.print_unified');
+
+    // Rent Receiving (Shop Rent) Routes
+    Route::get('/rent-receipts', [RentReceiptController::class, 'index'])->name('rent.receipts.index');
+    Route::post('/rent-receipts', [RentReceiptController::class, 'store'])->name('rent.receipts.store');
+    Route::put('/rent-receipts/{id}', [RentReceiptController::class, 'update'])->name('rent.receipts.update');
+    Route::delete('/rent-receipts/{id}', [RentReceiptController::class, 'destroy'])->name('rent.receipts.destroy');
 
     // Cheque Management Routes
     Route::get('/cheques', [ChequeController::class, 'index'])->name('cheques.index')->middleware('permission:receipts.voucher.view|payment.voucher.view|sales.view');
