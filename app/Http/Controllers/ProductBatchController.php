@@ -367,7 +367,7 @@ class ProductBatchController extends Controller
                                 'exp_date'         => null,
                                 'qty_received'     => $unbatchedInWarehouse,
                                 'qty_remaining'    => $unbatchedInWarehouse,
-                                'source_type'      => 'auto_unbatched',
+                                'source_type'      => 'adjustment',
                                 'status'           => 'active',
                             ]);
 
@@ -483,7 +483,7 @@ class ProductBatchController extends Controller
                 'date' => $mv->created_at,
                 'type' => 'OUT',
                 'ref'  => 'Manual Discard',
-                'qty'  => $mv->qty,
+                'qty'  => abs((float) $mv->qty),
                 'note' => $mv->note
             ]);
         }
@@ -495,44 +495,63 @@ class ProductBatchController extends Controller
 
     public function discard(Request $request, $id)
     {
-        $batch = ProductBatch::findOrFail($id);
-        $qty = $batch->qty_remaining;
+        try {
+            $batch = ProductBatch::with('warehouse')->findOrFail($id);
+            $qty = (float) $batch->qty_remaining;
 
-        if ($qty <= 0) {
-            return response()->json(['success' => false, 'message' => 'Batch already empty.']);
-        }
-
-        DB::transaction(function () use ($batch, $qty, $request) {
-            $batch->qty_remaining = 0;
-            $batch->status = 'discarded';
-            $batch->save();
-
-            $whStock = \App\Models\WarehouseStock::where('warehouse_id', $batch->warehouse_id)
-                ->where('product_id', $batch->product_id)
-                ->first();
-            
-            if ($whStock) {
-                $whStock->total_pieces -= $qty;
-                $ppb = $batch->product->pieces_per_box > 0 ? $batch->product->pieces_per_box : 1;
-                $boxes = intdiv((int)max(0, $whStock->total_pieces), (int)$ppb);
-                $rem = (int)max(0, $whStock->total_pieces) % (int)$ppb;
-                $whStock->quantity = (float)($boxes . '.' . $rem);
-                $whStock->save();
+            if ($qty <= 0) {
+                return response()->json(['success' => false, 'message' => 'Batch already empty.'], 422);
             }
 
-            DB::table('stock_movements')->insert([
-                'product_id' => $batch->product_id,
-                'type' => 'out',
-                'qty' => $qty,
-                'ref_type' => 'batch_discard',
-                'ref_id' => $batch->id,
-                'note' => $request->get('note', 'Manual batch discard/disposal') . ' (Batch: ' . $batch->batch_number . ')',
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-        });
+            // Safely detect whether 'discarded' is present in product_batches.status ENUM
+            // so discard works cleanly even before migrations are run on hosting.
+            $statusCol = DB::selectOne("SHOW COLUMNS FROM `product_batches` LIKE 'status'");
+            $colType = strtolower((string) ($statusCol->Type ?? ''));
+            $discardStatus = ($colType === '' || str_contains($colType, "'discarded'") || !str_starts_with($colType, 'enum('))
+                ? 'discarded'
+                : 'consumed';
 
-        return response()->json(['success' => true, 'message' => 'Batch stock cleared and movement recorded.']);
+            DB::transaction(function () use ($batch, $qty, $request, $discardStatus) {
+                $batch->qty_remaining = 0;
+                $batch->status = $discardStatus;
+                $batch->save();
+
+                $branchId = (int) ($batch->branch_id ?: ($batch->warehouse->branch_id ?? 1));
+                \App\Services\StockService::debit(
+                    (int) $batch->product_id,
+                    null,
+                    (int) $batch->warehouse_id,
+                    $branchId,
+                    $qty
+                );
+
+                $reason = trim((string) $request->input('note', ''));
+                $noteText = ($reason !== '' ? $reason : 'Manual batch discard/disposal') . ' (Batch: ' . $batch->batch_number . ')';
+
+                $movData = [
+                    'product_id' => $batch->product_id,
+                    'type'       => 'out',
+                    'qty'        => -abs($qty),
+                    'ref_type'   => 'batch_discard',
+                    'ref_id'     => $batch->id,
+                    'note'       => mb_substr($noteText, 0, 250),
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ];
+                if (\Illuminate\Support\Facades\Schema::hasColumn('stock_movements', 'branch_id')) {
+                    $movData['branch_id'] = $branchId;
+                }
+                DB::table('stock_movements')->insert($movData);
+            });
+
+            return response()->json(['success' => true, 'message' => 'Batch stock cleared and movement recorded.']);
+        } catch (\Throwable $e) {
+            \Log::error('Batch Discard Error: ' . $e->getMessage());
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to discard batch: ' . $e->getMessage(),
+            ], 500);
+        }
     }
 
     public function updateBatch(Request $request, $id)

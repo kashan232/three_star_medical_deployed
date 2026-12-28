@@ -111,8 +111,16 @@ class StockReconciliationService
                     })
                     ->sum(DB::raw("COALESCE(NULLIF(qty_received, 0), qty_remaining)"));
 
+                // 7. Manual batch discards in this warehouse
+                $discardedInWh = (float) DB::table('stock_movements as sm')
+                    ->join('product_batches as pb', 'pb.id', '=', 'sm.ref_id')
+                    ->where('sm.product_id', $pId)
+                    ->where('sm.ref_type', 'batch_discard')
+                    ->where('pb.warehouse_id', $whId)
+                    ->sum(DB::raw('ABS(sm.qty)'));
+
                 // Real calculated net pieces
-                $netRealPieces = max(0, $openingStock + $purchased - $sold - $delivered + $saleReturns - $purchReturns);
+                $netRealPieces = max(0, $openingStock + $purchased - $sold - $delivered + $saleReturns - $purchReturns - $discardedInWh);
 
                 // Update / Sync warehouse_stocks
                 $whStocks = WarehouseStock::where('warehouse_id', $whId)
@@ -156,9 +164,10 @@ class StockReconciliationService
                 if ($batches->isNotEmpty()) {
                     if ($netRealPieces <= 0) {
                         foreach ($batches as $b) {
-                            if ($b->qty_remaining > 0 || $b->status !== 'consumed') {
+                            $targetEmptyStatus = ($b->status === 'discarded') ? 'discarded' : 'consumed';
+                            if ($b->qty_remaining > 0 || $b->status !== $targetEmptyStatus) {
                                 $b->qty_remaining = 0;
-                                $b->status = 'consumed';
+                                $b->status = $targetEmptyStatus;
                                 $b->save();
                                 $updatedBatches++;
                             }
@@ -207,13 +216,25 @@ class StockReconciliationService
                                 ->pluck('qty', 'product_batch_id')
                             : collect();
 
-                        $hasTracked = $sibSale->isNotEmpty() || $sibDc->isNotEmpty() || $dniDirect->isNotEmpty() || $drniRet->isNotEmpty();
+                        // Manual discards tracked per batch
+                        $batchDiscards = DB::table('stock_movements')
+                            ->where('product_id', $pId)
+                            ->where('ref_type', 'batch_discard')
+                            ->whereIn('ref_id', $batchIds)
+                            ->select('ref_id as product_batch_id', DB::raw('SUM(ABS(qty)) as qty'))
+                            ->groupBy('ref_id')
+                            ->pluck('qty', 'product_batch_id');
+
+                        $hasTracked = $sibSale->isNotEmpty() || $sibDc->isNotEmpty() || $dniDirect->isNotEmpty() || $drniRet->isNotEmpty() || $batchDiscards->isNotEmpty();
 
                         $expectedById = [];
                         if ($hasTracked) {
                             foreach ($batches as $b) {
                                 $received = (float) $b->qty_received > 0 ? (float) $b->qty_received : (float) $b->qty_remaining;
-                                $deducted = (float) ($sibSale[$b->id] ?? 0) + (float) ($sibDc[$b->id] ?? 0) + (float) ($dniDirect[$b->id] ?? 0);
+                                $deducted = (float) ($sibSale[$b->id] ?? 0)
+                                    + (float) ($sibDc[$b->id] ?? 0)
+                                    + (float) ($dniDirect[$b->id] ?? 0)
+                                    + (float) ($batchDiscards[$b->id] ?? 0);
                                 $returned = (float) ($drniRet[$b->id] ?? 0);
                                 $expectedById[$b->id] = max(0.0, min($received, $received - $deducted + $returned));
                             }
@@ -255,9 +276,18 @@ class StockReconciliationService
 
                         foreach ($batches as $b) {
                             $newRemaining = $expectedById[$b->id];
-                            $newStatus = ($newRemaining <= 0) ? 'consumed' : (
-                                ($b->exp_date && \Carbon\Carbon::parse($b->exp_date)->lt(now())) ? 'expired' : 'active'
-                            );
+                            $wasDiscarded = ($b->status === 'discarded') || ((float) ($batchDiscards[$b->id] ?? 0) > 0);
+                            $newStatus = ($newRemaining <= 0)
+                                ? ($wasDiscarded ? 'discarded' : 'consumed')
+                                : (($b->exp_date && \Carbon\Carbon::parse($b->exp_date)->lt(now())) ? 'expired' : 'active');
+
+                            if ($newStatus === 'discarded' && $b->status !== 'discarded') {
+                                $statusCol = DB::selectOne("SHOW COLUMNS FROM `product_batches` LIKE 'status'");
+                                $colType = strtolower((string) ($statusCol->Type ?? ''));
+                                if ($colType !== '' && str_starts_with($colType, 'enum(') && !str_contains($colType, "'discarded'")) {
+                                    $newStatus = 'consumed';
+                                }
+                            }
 
                             if (abs((float) $b->qty_remaining - $newRemaining) > 0.001 || $b->status !== $newStatus) {
                                 $b->qty_remaining = $newRemaining;

@@ -563,16 +563,17 @@
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    'Accept': 'application/json',
                     'X-CSRF-TOKEN': '{{ csrf_token() }}'
                 },
                 body: JSON.stringify({ note: reason })
             })
-            .then(r => r.json())
-            .then(data => {
-                if (data.success) {
+            .then(async r => {
+                const data = await r.json().catch(() => null);
+                if (r.ok && data && data.success) {
                     location.reload();
                 } else {
-                    alert(data.message || 'Error discarding batch');
+                    alert((data && data.message) ? data.message : 'Error discarding batch');
                     btn.disabled = false;
                     btn.innerHTML = 'Confirm Discard';
                 }
