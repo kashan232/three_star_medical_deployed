@@ -20,6 +20,7 @@ use App\Http\Controllers\ReportingController;
 use App\Http\Controllers\RoleController;
 use App\Http\Controllers\SaleController;
 use App\Http\Controllers\SalesOfficerController;
+use App\Http\Controllers\StockAdjustmentController;
 use App\Http\Controllers\StocksController;
 use App\Http\Controllers\StockTransferController;
 use App\Http\Controllers\SubcategoryController;
@@ -373,6 +374,13 @@ Route::middleware('auth')->group(function () {
     // narratiions
     Route::get('/get-customers-by-type', [CustomerController::class, 'getByType'])->middleware('permission:customers.view');
     Route::resource('warehouse_stocks', WarehouseStockController::class)->except(['create', 'edit'])->middleware(['permission:warehouse.stock.view']);
+
+    // Stock Adjustment / Edit Routes
+    Route::get('/stock-adjustments', [StockAdjustmentController::class, 'index'])->middleware('permission:warehouse.stock.view')->name('stock.adjustments.index');
+    Route::get('/stock-adjustments/create', [StockAdjustmentController::class, 'create'])->middleware('permission:warehouse.stock.view')->name('stock.adjustments.create');
+    Route::get('/stock-adjustments/batches', [StockAdjustmentController::class, 'getProductBatches'])->middleware('permission:warehouse.stock.view')->name('stock.adjustments.batches');
+    Route::post('/stock-adjustments', [StockAdjustmentController::class, 'store'])->middleware('permission:warehouse.stock.view')->name('stock.adjustments.store');
+    Route::delete('/stock-adjustments/{id}', [StockAdjustmentController::class, 'destroy'])->middleware('permission:warehouse.stock.view')->name('stock.adjustments.destroy');
 
     // Warehouse Stock AJAX Extensions
     Route::get('/warehouse-stock/search-products', [WarehouseStockController::class, 'searchProducts'])

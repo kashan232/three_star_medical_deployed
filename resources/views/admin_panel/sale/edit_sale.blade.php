@@ -1155,7 +1155,7 @@
 
             function addBlankRow() {
                 const isBooked = "{{ $sale->sale_status === 'booked' ? '1' : '' }}" === '1';
-                const defaultWh = $('#warehouse_id_header').val() || '1';
+                const defaultWh = $('#warehouse_id_header').val() || '';
                 let batchHtml = !isBooked ? `
                     <td><select name="batch_id[]" class="form-select batch-select2 row-input" style="width:100%"><option value="">Auto (FEFO)</option></select></td>
                     <td><input type="text" name="lot_no[]" class="form-control text-center row-input lot-no-display" placeholder="Auto" readonly></td>

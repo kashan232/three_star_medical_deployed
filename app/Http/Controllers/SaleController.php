@@ -1714,11 +1714,15 @@ class SaleController extends Controller
                 // Line total stored: subtotal + GST + Adv - WHT
                 $lineTotal    = $postDiscSub + $rowGstAmount + $advTaxAmt - $incTaxAmt;
 
-                $fallbackWhId = $fallbackWhId ?? (\App\Models\Warehouse::where('branch_id', $sale->branch_id)->value('id') ?? \App\Models\Warehouse::value('id') ?? 1);
+                $fallbackWhId = $fallbackWhId ?? (\App\Models\Warehouse::where('branch_id', $sale->branch_id)->value('id') ?? \App\Models\Warehouse::value('id'));
+                $candidateWhId = !empty($warehouses[$index]) ? (int) $warehouses[$index] : 0;
+                $resolvedItemWhId = ($candidateWhId > 0 && \App\Models\Warehouse::where('id', $candidateWhId)->exists())
+                    ? $candidateWhId
+                    : $fallbackWhId;
                 $saleItem = new SaleItem;
                 $saleItem->sale_id = $sale->id;
                 $saleItem->product_id = $pid;
-                $saleItem->warehouse_id = !empty($warehouses[$index]) ? $warehouses[$index] : $fallbackWhId;
+                $saleItem->warehouse_id = $resolvedItemWhId;
                 $saleItem->product_name = $product->item_name; // Store name snapshot
 
                 $saleItem->qty = $storedQtyBox; // Store as Box equivalent for consistency
@@ -2126,11 +2130,9 @@ class SaleController extends Controller
         $sale->load('items.product');
 
         $branchId = $sale->branch_id ?? 1;
+        $fallbackWhId = Warehouse::where('branch_id', $branchId)->value('id') ?? Warehouse::value('id');
 
         foreach ($sale->items as $item) {
-            $warehouseId = $item->warehouse_id;
-            $whObj       = Warehouse::find($warehouseId);
-            $itemBranchId = $whObj?->branch_id ?? $branchId;
             $productId   = $item->product_id;
             $uomId       = $item->uom_id ?? null;
             $qtyPieces   = ($type === 'return')
@@ -2141,9 +2143,55 @@ class SaleController extends Controller
                 continue;
             }
 
+            // Build exact per-warehouse mutations from direct sale_item_batches whenever available
+            // so warehouse_stocks ALWAYS stays in sync with the actual batch(es) deducted/returned.
+            $warehouseDeltas = [];
+            if ($type !== 'return') {
+                $directBatches = DB::table('sale_item_batches as sib')
+                    ->join('product_batches as pb', 'pb.id', '=', 'sib.product_batch_id')
+                    ->where('sib.sale_item_id', $item->id)
+                    ->whereNull('sib.delivery_note_item_id')
+                    ->select('pb.warehouse_id', 'pb.branch_id', 'sib.qty_deducted')
+                    ->get();
+
+                $sumFromBatches = 0.0;
+                foreach ($directBatches as $dbRow) {
+                    $bWhId = (int) $dbRow->warehouse_id;
+                    $bQty  = (float) $dbRow->qty_deducted;
+                    if ($bWhId > 0 && $bQty > 0) {
+                        $warehouseDeltas[$bWhId] = ($warehouseDeltas[$bWhId] ?? 0.0) + $bQty;
+                        $sumFromBatches += $bQty;
+                    }
+                }
+
+                $unallocated = max(0.0, $qtyPieces - $sumFromBatches);
+                if ($unallocated > 0.001) {
+                    $itemWhId = (int) $item->warehouse_id;
+                    $resolvedWhId = ($itemWhId > 0 && Warehouse::where('id', $itemWhId)->exists())
+                        ? $itemWhId
+                        : (int) ($fallbackWhId ?: $itemWhId);
+                    if ($resolvedWhId > 0) {
+                        $warehouseDeltas[$resolvedWhId] = ($warehouseDeltas[$resolvedWhId] ?? 0.0) + $unallocated;
+                    }
+                }
+            }
+
+            if (empty($warehouseDeltas)) {
+                $itemWhId = (int) $item->warehouse_id;
+                $resolvedWhId = ($itemWhId > 0 && Warehouse::where('id', $itemWhId)->exists())
+                    ? $itemWhId
+                    : (int) ($fallbackWhId ?: $itemWhId);
+                if ($resolvedWhId > 0) {
+                    $warehouseDeltas[$resolvedWhId] = $qtyPieces;
+                }
+            }
+
             if ($type === 'out') {
-                // Deduct main warehouse inventory via StockService
-                StockService::debit($productId, $uomId, $warehouseId, $itemBranchId, $qtyPieces);
+                foreach ($warehouseDeltas as $targetWhId => $deltaQty) {
+                    $whObj = Warehouse::find($targetWhId);
+                    $itemBranchId = $whObj?->branch_id ?? $branchId;
+                    StockService::debit($productId, $uomId, (int) $targetWhId, (int) $itemBranchId, (float) $deltaQty);
+                }
 
                 // Movement log
                 DB::table('stock_movements')->insert([
@@ -2158,7 +2206,11 @@ class SaleController extends Controller
                 ]);
 
             } elseif ($type === 'in' || $type === 'return') {
-                StockService::credit($productId, $uomId, $warehouseId, $itemBranchId, $qtyPieces);
+                foreach ($warehouseDeltas as $targetWhId => $deltaQty) {
+                    $whObj = Warehouse::find($targetWhId);
+                    $itemBranchId = $whObj?->branch_id ?? $branchId;
+                    StockService::credit($productId, $uomId, (int) $targetWhId, (int) $itemBranchId, (float) $deltaQty);
+                }
 
                 DB::table('stock_movements')->insert([
                     'product_id'  => $productId,

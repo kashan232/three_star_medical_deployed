@@ -164,19 +164,102 @@ class StockReconciliationService
                             }
                         }
                     } else {
-                        // Align batches according to netRealPieces (FIFO/FEFO)
-                        $allocated = 0;
-                        foreach ($batches as $b) {
-                            $received = (float)$b->qty_received > 0 ? (float)$b->qty_received : (float)$b->qty_remaining;
-                            $needed = max(0, $netRealPieces - $allocated);
-                            $newRemaining = min($received, $needed);
-                            $allocated += $newRemaining;
+                        $batchIds = $batches->pluck('id')->all();
 
+                        // Actual deductions tracked per batch (posted sales without DC link)
+                        $sibSale = DB::table('sale_item_batches as sib')
+                            ->join('sale_items as si', 'si.id', '=', 'sib.sale_item_id')
+                            ->join('sales as s', 's.id', '=', 'si.sale_id')
+                            ->whereIn('sib.product_batch_id', $batchIds)
+                            ->whereNull('sib.delivery_note_item_id')
+                            ->whereIn('s.sale_status', ['posted', 'post'])
+                            ->select('sib.product_batch_id', DB::raw('SUM(sib.qty_deducted) as qty'))
+                            ->groupBy('sib.product_batch_id')
+                            ->pluck('qty', 'product_batch_id');
+
+                        // Actual deductions tracked per batch (non-cancelled DCs)
+                        $sibDc = DB::table('sale_item_batches as sib')
+                            ->join('delivery_note_items as dni', 'dni.id', '=', 'sib.delivery_note_item_id')
+                            ->join('delivery_notes as dn', 'dn.id', '=', 'dni.dc_note_id')
+                            ->whereIn('sib.product_batch_id', $batchIds)
+                            ->where('dn.status', '!=', 'cancelled')
+                            ->select('sib.product_batch_id', DB::raw('SUM(sib.qty_deducted) as qty'))
+                            ->groupBy('sib.product_batch_id')
+                            ->pluck('qty', 'product_batch_id');
+
+                        // Direct delivery_note_items.batch_id deductions not already in sale_item_batches
+                        $dniDirect = DB::table('delivery_note_items as dni')
+                            ->join('delivery_notes as dn', 'dn.id', '=', 'dni.dc_note_id')
+                            ->leftJoin('sale_item_batches as sib', 'sib.delivery_note_item_id', '=', 'dni.id')
+                            ->whereIn('dni.batch_id', $batchIds)
+                            ->whereNull('sib.id')
+                            ->where('dn.status', '!=', 'cancelled')
+                            ->select('dni.batch_id as product_batch_id', DB::raw("SUM(COALESCE(NULLIF(dni.total_pieces, 0), dni.qty * $ppb)) as qty"))
+                            ->groupBy('dni.batch_id')
+                            ->pluck('qty', 'product_batch_id');
+
+                        // Returns back to specific batches (if table exists)
+                        $drniRet = Schema::hasTable('delivery_return_note_items')
+                            ? DB::table('delivery_return_note_items')
+                                ->whereIn('batch_id', $batchIds)
+                                ->select('batch_id as product_batch_id', DB::raw('SUM(total_pieces) as qty'))
+                                ->groupBy('batch_id')
+                                ->pluck('qty', 'product_batch_id')
+                            : collect();
+
+                        $hasTracked = $sibSale->isNotEmpty() || $sibDc->isNotEmpty() || $dniDirect->isNotEmpty() || $drniRet->isNotEmpty();
+
+                        $expectedById = [];
+                        if ($hasTracked) {
+                            foreach ($batches as $b) {
+                                $received = (float) $b->qty_received > 0 ? (float) $b->qty_received : (float) $b->qty_remaining;
+                                $deducted = (float) ($sibSale[$b->id] ?? 0) + (float) ($sibDc[$b->id] ?? 0) + (float) ($dniDirect[$b->id] ?? 0);
+                                $returned = (float) ($drniRet[$b->id] ?? 0);
+                                $expectedById[$b->id] = max(0.0, min($received, $received - $deducted + $returned));
+                            }
+
+                            // Reconcile any residual gap vs netRealPieces without resurrecting consumed batches
+                            $delta = $netRealPieces - array_sum($expectedById);
+                            if ($delta < -0.001) {
+                                $toCut = -$delta;
+                                foreach ($batches as $b) {
+                                    if ($toCut <= 0) break;
+                                    $cut = min($expectedById[$b->id], $toCut);
+                                    $expectedById[$b->id] -= $cut;
+                                    $toCut -= $cut;
+                                }
+                            } elseif ($delta > 0.001) {
+                                $toAdd = $delta;
+                                foreach ($batches->reverse() as $b) {
+                                    if ($toAdd <= 0) break;
+                                    $received = (float) $b->qty_received > 0 ? (float) $b->qty_received : (float) $b->qty_remaining;
+                                    $room = max(0.0, $received - $expectedById[$b->id]);
+                                    if ($room > 0) {
+                                        $add = min($room, $toAdd);
+                                        $expectedById[$b->id] += $add;
+                                        $toAdd -= $add;
+                                    }
+                                }
+                            }
+                        } else {
+                            // Fallback: align batches according to netRealPieces (FIFO/FEFO)
+                            $allocated = 0;
+                            foreach ($batches as $b) {
+                                $received = (float) $b->qty_received > 0 ? (float) $b->qty_received : (float) $b->qty_remaining;
+                                $needed = max(0, $netRealPieces - $allocated);
+                                $newRemaining = min($received, $needed);
+                                $expectedById[$b->id] = $newRemaining;
+                                $allocated += $newRemaining;
+                            }
+                        }
+
+                        foreach ($batches as $b) {
+                            $newRemaining = $expectedById[$b->id];
                             $newStatus = ($newRemaining <= 0) ? 'consumed' : (
                                 ($b->exp_date && \Carbon\Carbon::parse($b->exp_date)->lt(now())) ? 'expired' : 'active'
                             );
 
-                            if (abs((float)$b->qty_remaining - $newRemaining) > 0.001 || $b->status !== $newStatus) {
+                            if (abs((float) $b->qty_remaining - $newRemaining) > 0.001 || $b->status !== $newStatus) {
                                 $b->qty_remaining = $newRemaining;
                                 $b->status = $newStatus;
                                 $b->save();

@@ -709,6 +709,8 @@
                                                     @can('warehouse.stock.view')
                                                         <li><a href="{{ url('warehouse_stocks') }}"><i class="fas fa-boxes"></i>
                                                                 Warehouse Stock</a></li>
+                                                        <li><a href="{{ route('stock.adjustments.index') }}"><i class="fas fa-sliders-h"></i>
+                                                                Stock Adjustment / Edit</a></li>
                                                     @endcan
                                                     @can('stock.transfer.view')
                                                         <li><a href="{{ url('stock_transfers') }}"><i
