@@ -367,7 +367,7 @@ class ProductBatchController extends Controller
                                 'exp_date'         => null,
                                 'qty_received'     => $unbatchedInWarehouse,
                                 'qty_remaining'    => $unbatchedInWarehouse,
-                                'source_type'      => 'opening_stock',
+                                'source_type'      => 'auto_unbatched',
                                 'status'           => 'active',
                             ]);
 

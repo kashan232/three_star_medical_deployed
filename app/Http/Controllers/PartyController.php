@@ -144,7 +144,6 @@ class PartyController extends Controller
                         'bank_name' => $mappedData['bank_name'] ?? null,
                         'cheque_no' => $mappedData['cheque_no'] ?? null,
                         'cheque_date' => $mappedData['cheque_date'] ?? null,
-                        'opening_balance' => $mappedData['opening_balance'] ?? 0,
                         'contact_person' => $data['contact_person'] ?? null,
                         'contact_person_designation' => $data['contact_person_designation'] ?? null,
                         'contact_person_mobile' => $data['phone'] ?? null,
@@ -152,7 +151,7 @@ class PartyController extends Controller
                     if ($vendor) {
                         $vendor->update($vendorUpdateData);
                     } else {
-                        Vendor::create(array_merge($vendorUpdateData, ['vendor_code' => $code]));
+                        Vendor::create(array_merge($vendorUpdateData, ['vendor_code' => $code, 'opening_balance' => 0]));
                     }
                 }
             } else {
@@ -207,7 +206,6 @@ class PartyController extends Controller
                         'bank_name' => $mappedData['bank_name'] ?? null,
                         'cheque_no' => $mappedData['cheque_no'] ?? null,
                         'cheque_date' => $mappedData['cheque_date'] ?? null,
-                        'opening_balance' => $mappedData['opening_balance'] ?? 0,
                         'contact_person' => $data['contact_person'] ?? null,
                         'contact_person_designation' => $data['contact_person_designation'] ?? null,
                         'mobile_2' => $data['contact_person_2_mobile'] ?? null,
@@ -215,7 +213,7 @@ class PartyController extends Controller
                     if ($customer) {
                         $customer->update($customerUpdateData);
                     } else {
-                        Customer::create(array_merge($customerUpdateData, ['customer_id' => $code]));
+                        Customer::create(array_merge($customerUpdateData, ['customer_id' => $code, 'opening_balance' => 0]));
                     }
                 }
             }
@@ -360,48 +358,57 @@ class PartyController extends Controller
             $balanceService = app(\App\Services\BalanceService::class);
             $journalService = app(\App\Services\JournalEntryService::class);
 
+            // For dual-party (Vendor/Customer), apply opening balance ONLY on the primary side
+            // (where the party is being registered from) so CRV and CPV do not cancel each other out.
+            $primarySide = $request->input('type', $request->query('type', 'Customer'));
+            $isVendorPrimary = ($partyType === 'Vendor/Customer' && strcasecmp((string) $primarySide, 'Vendor') === 0);
+            $customerOpening = ($partyType === 'Vendor/Customer' && $isVendorPrimary) ? 0 : (float) $opening;
+            $vendorOpening = ($partyType === 'Vendor/Customer' && !$isVendorPrimary) ? 0 : (float) $opening;
+
             if ($partyType === 'Customer' || $partyType === 'Vendor/Customer') {
+                $customerData['opening_balance'] = $customerOpening;
                 $customer = Customer::create($customerData);
-                if ($opening != 0) {
+                if ($customerOpening != 0) {
                     CustomerLedger::create([
                         'customer_id' => $customer->id,
                         'admin_or_user_id' => $userId,
-                        'previous_balance' => $opening,
-                        'opening_balance' => $opening,
-                        'closing_balance' => $opening,
+                        'previous_balance' => $customerOpening,
+                        'opening_balance' => $customerOpening,
+                        'closing_balance' => $customerOpening,
                     ]);
                     $balanceService->ensureDefaultCOA($branchId);
                     
                     // Create Receipt Voucher instead of direct journal entry if requested
-                    if ($opening > 0) {
-                        $this->createOpeningBalanceVoucher($customer, 'receipt', $opening, $data, $branchId);
+                    if ($customerOpening > 0) {
+                        $this->createOpeningBalanceVoucher($customer, 'receipt', $customerOpening, $data, $branchId);
                     } else {
                         // Fallback to manual entry for negative opening (advance)
                         $arAccountId = $balanceService->getAccountsReceivableId($branchId);
-                        $journalService->recordEntry($customer, $arAccountId, 0, abs($opening), "Opening Balance for Customer: {$customer->customer_name}", now()->toDateString(), $customer);
+                        $journalService->recordEntry($customer, $arAccountId, 0, abs($customerOpening), "Opening Balance for Customer: {$customer->customer_name}", now()->toDateString(), $customer);
                     }
                 }
             }
 
             if ($partyType === 'Vendor' || $partyType === 'Vendor/Customer') {
+                $vendorData['opening_balance'] = $vendorOpening;
                 $vendor = Vendor::create($vendorData);
-                if ($opening != 0) {
+                if ($vendorOpening != 0) {
                     VendorLedger::create([
                         'vendor_id' => $vendor->id,
                         'admin_or_user_id' => $userId,
-                        'opening_balance' => $opening,
-                        'closing_balance' => $opening,
-                        'previous_balance' => $opening,
+                        'opening_balance' => $vendorOpening,
+                        'closing_balance' => $vendorOpening,
+                        'previous_balance' => $vendorOpening,
                     ]);
                     $balanceService->ensureDefaultCOA($branchId);
                     
                     // Create Payment Voucher instead of direct journal entry
-                    if ($opening > 0) {
-                        $this->createOpeningBalanceVoucher($vendor, 'payment', $opening, $data, $branchId);
+                    if ($vendorOpening > 0) {
+                        $this->createOpeningBalanceVoucher($vendor, 'payment', $vendorOpening, $data, $branchId);
                     } else {
                         // Fallback to manual entry for negative opening
                         $apAccountId = $balanceService->getAccountsPayableId($branchId);
-                        $journalService->recordEntry($vendor, $apAccountId, abs($opening), 0, "Opening Balance for Vendor: {$vendor->name}", now()->toDateString(), $vendor);
+                        $journalService->recordEntry($vendor, $apAccountId, abs($vendorOpening), 0, "Opening Balance for Vendor: {$vendor->name}", now()->toDateString(), $vendor);
                     }
                 }
             }

@@ -1188,15 +1188,7 @@ class ReportingController extends Controller
             $query->whereBetween('purchases.purchase_date', [$startDate, $endDate]);
         }
         if ($vendorId && $vendorId !== 'all') {
-            $vendorProductIds = $this->getVendorProductIds($vendorId);
-            $query->where(function($q) use ($vendorId, $vendorProductIds) {
-                $q->where('purchases.vendor_id', $vendorId);
-                if (!empty($vendorProductIds) && $vendorProductIds !== [0]) {
-                    $q->orWhereIn('purchases.id', function($sub) use ($vendorProductIds) {
-                        $sub->select('purchase_id')->from('purchase_items')->whereIn('product_id', $vendorProductIds);
-                    });
-                }
-            });
+            $query->where('purchases.vendor_id', $vendorId);
         }
         if ($status && $status !== 'all') {
             $query->where('purchases.status_purchase', $status);
@@ -1238,17 +1230,6 @@ class ReportingController extends Controller
         if ($subId && $subId !== 'all')      $itemsQuery->where('products.sub_category_id', $subId);
         if ($brandId && $brandId !== 'all')  $itemsQuery->where('products.brand_id', $brandId);
         if ($productId && $productId !== 'all') $itemsQuery->where('products.id', $productId);
-        if ($vendorId && $vendorId !== 'all') {
-            $vendorProductIds = $this->getVendorProductIds($vendorId);
-            if (!empty($vendorProductIds) && $vendorProductIds !== [0]) {
-                $itemsQuery->where(function($iq) use ($vendorId, $vendorProductIds) {
-                    $iq->whereIn('purchase_items.product_id', $vendorProductIds)
-                       ->orWhereIn('purchase_items.purchase_id', function($sub) use ($vendorId) {
-                           $sub->select('id')->from('purchases')->where('vendor_id', $vendorId);
-                       });
-                });
-            }
-        }
 
         $itemsMap = $itemsQuery->get()->groupBy('purchase_id');
 

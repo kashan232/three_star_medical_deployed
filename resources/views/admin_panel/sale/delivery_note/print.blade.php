@@ -38,6 +38,7 @@ body{font-family:Arial,sans-serif;font-size:11px;background:#888;color:#000;}
 .logo-wrap{flex-shrink:0;}
 .logo-wrap img{height:75px;width:auto;max-width:130px;object-fit:contain;display:block;}
 .co-info{font-size:10.5px;line-height:1.7;}
+.co-name{font-size:18px;font-weight:bold;letter-spacing:0.4px;line-height:1.2;display:inline-block;margin-bottom:2px;}
 
 .doc-title{font-size:18px;font-weight:bold;margin-bottom:8px;}
 
@@ -147,7 +148,7 @@ body.hide-dc-date #dc-date-container{display:none!important;}
       <img src="{{ $logoSrc }}" alt="Three Stars Medical Supplies">
     </div>
     <div class="co-info">
-      <strong>THREE STARS MEDICAL SUPPLIES</strong><br>
+      <strong class="co-name">THREE STARS MEDICAL SUPPLIES</strong><br>
       {{ $dc->branch->address ?? 'M17-18 Mezanine Floor Seth Centre 10 Syed Mouj Darya Road (Edward Road) Lahore..' }}<br>
       <strong>Phone :</strong> {{ $dc->branch->number ?? '042-37353433' }}<br>
       <strong>WhatsApp # :</strong> 0300-4811178

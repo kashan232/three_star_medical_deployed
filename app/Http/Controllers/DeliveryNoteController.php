@@ -421,10 +421,14 @@ class DeliveryNoteController extends Controller
             if ($totalPcs <= 0) continue;
 
             $batchDeductions = DB::table('sale_item_batches')->where('delivery_note_item_id', $item->id)->get();
-            foreach ($batchDeductions as $bd) {
-                \App\Http\Controllers\ProductBatchController::returnToBatch($bd->product_batch_id, $bd->qty_deducted);
+            if ($batchDeductions->isNotEmpty()) {
+                foreach ($batchDeductions as $bd) {
+                    \App\Http\Controllers\ProductBatchController::returnToBatch($bd->product_batch_id, $bd->qty_deducted);
+                }
+                DB::table('sale_item_batches')->where('delivery_note_item_id', $item->id)->delete();
+            } elseif ($item->batch_id) {
+                \App\Http\Controllers\ProductBatchController::returnToBatch((int) $item->batch_id, $totalPcs);
             }
-            DB::table('sale_item_batches')->where('delivery_note_item_id', $item->id)->delete();
 
             \App\Services\StockService::credit($item->product_id, $item->uom_id, $item->warehouse_id, $dcNote->branch_id, $totalPcs);
             $refType = ($dcNote->delivery_type === 'donation') ? 'donation_cancel' : 'dc_cancel';
