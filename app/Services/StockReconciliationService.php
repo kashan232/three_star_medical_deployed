@@ -119,8 +119,16 @@ class StockReconciliationService
                     ->where('pb.warehouse_id', $whId)
                     ->sum(DB::raw('ABS(sm.qty)'));
 
+                // 8. Manual stock adjustments in this warehouse
+                $adjustedInWh = Schema::hasTable('stock_adjustments')
+                    ? (float) DB::table('stock_adjustments')
+                        ->where('product_id', $pId)
+                        ->where('warehouse_id', $whId)
+                        ->sum('qty_change')
+                    : 0.0;
+
                 // Real calculated net pieces
-                $netRealPieces = max(0, $openingStock + $purchased - $sold - $delivered + $saleReturns - $purchReturns - $discardedInWh);
+                $netRealPieces = max(0, $openingStock + $purchased - $sold - $delivered + $saleReturns - $purchReturns - $discardedInWh + $adjustedInWh);
 
                 // Update / Sync warehouse_stocks
                 $whStocks = WarehouseStock::where('warehouse_id', $whId)
@@ -225,7 +233,18 @@ class StockReconciliationService
                             ->groupBy('ref_id')
                             ->pluck('qty', 'product_batch_id');
 
-                        $hasTracked = $sibSale->isNotEmpty() || $sibDc->isNotEmpty() || $dniDirect->isNotEmpty() || $drniRet->isNotEmpty() || $batchDiscards->isNotEmpty();
+                        // Manual stock adjustment decreases per batch (increases are already in qty_received)
+                        $batchAdjDecreases = Schema::hasTable('stock_adjustments')
+                            ? DB::table('stock_adjustments')
+                                ->where('product_id', $pId)
+                                ->whereIn('product_batch_id', $batchIds)
+                                ->where('qty_change', '<', 0)
+                                ->select('product_batch_id', DB::raw('SUM(ABS(qty_change)) as qty'))
+                                ->groupBy('product_batch_id')
+                                ->pluck('qty', 'product_batch_id')
+                            : collect();
+
+                        $hasTracked = $sibSale->isNotEmpty() || $sibDc->isNotEmpty() || $dniDirect->isNotEmpty() || $drniRet->isNotEmpty() || $batchDiscards->isNotEmpty() || $batchAdjDecreases->isNotEmpty();
 
                         $expectedById = [];
                         if ($hasTracked) {
@@ -234,7 +253,8 @@ class StockReconciliationService
                                 $deducted = (float) ($sibSale[$b->id] ?? 0)
                                     + (float) ($sibDc[$b->id] ?? 0)
                                     + (float) ($dniDirect[$b->id] ?? 0)
-                                    + (float) ($batchDiscards[$b->id] ?? 0);
+                                    + (float) ($batchDiscards[$b->id] ?? 0)
+                                    + (float) ($batchAdjDecreases[$b->id] ?? 0);
                                 $returned = (float) ($drniRet[$b->id] ?? 0);
                                 $expectedById[$b->id] = max(0.0, min($received, $received - $deducted + $returned));
                             }

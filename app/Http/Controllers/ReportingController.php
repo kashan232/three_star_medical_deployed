@@ -17,6 +17,7 @@ use App\Http\Traits\BranchScoped;
 use App\Services\AdvanceTaxCalculator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ReportingController extends Controller
 {
@@ -584,6 +585,28 @@ class ReportingController extends Controller
                 ->select('purchase_return_items.product_id', DB::raw('SUM(purchase_return_items.qty) as qty'))
                 ->groupBy('purchase_return_items.product_id')->pluck('qty', 'product_id');
 
+            // 3g. Stock Adjustments
+            $adjBeforeMap = collect();
+            $adjPeriodMap = collect();
+            if (Schema::hasTable('stock_adjustments')) {
+                $adjQuery = DB::table('stock_adjustments')
+                    ->whereIn('product_id', $productIds)
+                    ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
+                    ->when($warehouseId, fn($q) => $q->where('warehouse_id', $warehouseId));
+
+                $adjBeforeMap = $startDate
+                    ? (clone $adjQuery)->where('adjustment_date', '<', $startDate)
+                        ->select('product_id', DB::raw('SUM(qty_change) as qty'))
+                        ->groupBy('product_id')->pluck('qty', 'product_id')
+                    : collect();
+
+                $adjPeriodMap = (clone $adjQuery)
+                    ->when($startDate, fn($q) => $q->where('adjustment_date', '>=', $startDate))
+                    ->when($endDate, fn($q) => $q->where('adjustment_date', '<=', $endDate))
+                    ->select('product_id', DB::raw('SUM(qty_change) as qty'))
+                    ->groupBy('product_id')->pluck('qty', 'product_id');
+            }
+
             // ── 4. Bulk purchase & sale amounts (Financials) ────────────────
             $pAmtMap = DB::table('purchase_items')
                 ->join('purchases', 'purchases.id', '=', 'purchase_items.purchase_id')
@@ -623,13 +646,14 @@ class ReportingController extends Controller
                 $dcBefore  = (float)$dcBeforeMap->get($pid, 0);
                 $srBefore  = (float)$srBeforeMap->get($pid, 0);
                 $prBefore  = (float)$prBeforeMap->get($pid, 0);
+                $adjBefore = (float)$adjBeforeMap->get($pid, 0);
 
-                $initial    = $obQty + $purBefore - $salBefore - $dcBefore + $srBefore - $prBefore;
+                $initial    = $obQty + $purBefore - $salBefore - $dcBefore + $srBefore - $prBefore + $adjBefore;
                 $purchased  = (float)$purPeriodMap->get($pid, 0);
                 $purReturn  = (float)$prPeriodMap->get($pid, 0);
                 $sold       = (float)$salePeriodMap->get($pid, 0) + (float)$dcPeriodMap->get($pid, 0);
                 $saleReturn = (float)$srPeriodMap->get($pid, 0);
-                $adjusted   = 0.0;
+                $adjusted   = (float)$adjPeriodMap->get($pid, 0);
 
                 // Calculated period balance from transactions (always matches Product Ledger)
                 $periodBalance  = $initial + $purchased - $purReturn - $sold + $saleReturn + $adjusted;
@@ -4698,7 +4722,16 @@ class ReportingController extends Controller
                     ? (float)$obQ->sum(DB::raw("COALESCE(NULLIF(qty_received, 0), qty_remaining)"))
                     : 0.0;
 
-                $pOpeningBalance = $openingStockQty + $purchasedBefore - $soldBefore - $dcBefore + $saleRetBefore - $purchRetBefore;
+                $adjBefore = 0.0;
+                if ($startDate && Schema::hasTable('stock_adjustments')) {
+                    $adjBeforeQ = DB::table('stock_adjustments')->where('product_id', $pId);
+                    if ($branchId)    $adjBeforeQ->where('branch_id', $branchId);
+                    if ($warehouseId) $adjBeforeQ->where('warehouse_id', $warehouseId);
+                    $adjBeforeQ->where('adjustment_date', '<', $startDate);
+                    $adjBefore = (float) $adjBeforeQ->sum('qty_change');
+                }
+
+                $pOpeningBalance = $openingStockQty + $purchasedBefore - $soldBefore - $dcBefore + $saleRetBefore - $purchRetBefore + $adjBefore;
 
                 $pRows = [];
                 $pRows[] = [
@@ -5042,6 +5075,52 @@ class ReportingController extends Controller
                         'item_code'   => $p->item_code,
                         'item_name'   => $p->item_name,
                     ];
+                }
+
+                // ── Stock Adjustments ──
+                if (Schema::hasTable('stock_adjustments')) {
+                    $adjQ = DB::table('stock_adjustments')
+                        ->leftJoin('warehouses', 'warehouses.id', '=', 'stock_adjustments.warehouse_id')
+                        ->leftJoin('product_batches', 'product_batches.id', '=', 'stock_adjustments.product_batch_id')
+                        ->where('stock_adjustments.product_id', $pId)
+                        ->select(
+                            'stock_adjustments.adjustment_date as date',
+                            'stock_adjustments.created_at',
+                            'stock_adjustments.adjustment_no as ref',
+                            'stock_adjustments.qty_change',
+                            'stock_adjustments.reason',
+                            'stock_adjustments.remarks',
+                            'product_batches.batch_number',
+                            DB::raw('COALESCE(warehouses.warehouse_name, "MAIN STORE") as warehouse_name')
+                        );
+                    if ($branchId)    $adjQ->where('stock_adjustments.branch_id', $branchId);
+                    if ($warehouseId) $adjQ->where('stock_adjustments.warehouse_id', $warehouseId);
+                    if ($startDate)   $adjQ->where('stock_adjustments.adjustment_date', '>=', $startDate);
+                    if ($endDate)     $adjQ->where('stock_adjustments.adjustment_date', '<=', $endDate);
+
+                    foreach ($adjQ->get() as $r) {
+                        $delta = (float) $r->qty_change;
+                        if (abs($delta) < 0.0001) continue;
+                        $dtStr = $r->created_at ? date('Y-m-d H:i:s', strtotime($r->created_at)) : ($r->date . ' 12:00:00');
+                        $lotInfo = !empty($r->batch_number) ? " | Lot: {$r->batch_number}" : '';
+                        $reasonInfo = trim((string) ($r->reason ?? 'Stock Adjustment'));
+                        $pRows[] = [
+                            'sort_key'    => $dtStr . '_6',
+                            'type'        => 'adjustment',
+                            'date'        => $dtStr,
+                            'description' => "({$r->ref} , Stock Adjustment: {$reasonInfo}{$lotInfo} , {$r->warehouse_name})",
+                            'ref'         => $r->ref,
+                            'qty_in'      => $delta > 0 ? $delta : null,
+                            'qty_out'     => $delta < 0 ? abs($delta) : null,
+                            'rate'        => 0,
+                            'sale_price'  => null,
+                            'cost_price'  => null,
+                            'balance'     => null,
+                            'product_id'  => $pId,
+                            'item_code'   => $p->item_code,
+                            'item_name'   => $p->item_name,
+                        ];
+                    }
                 }
 
                 // Skip products that have NO opening balance AND NO transactions
