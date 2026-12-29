@@ -1871,25 +1871,7 @@ class VoucherController extends Controller
         $branchId = $this->getBranchId();
         $type = strtolower($type);
 
-        // Fetch Cash Accounts (1-02-040)
-        $cashAccounts = Account::where('status', 1)
-            ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
-            ->where(function($q) {
-                $q->where('account_code', 'like', '1-02-040%')
-                  ->orWhere('title', 'like', '%Cash%');
-            })
-            ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
-            ->get();
-
-        // Fetch Bank Accounts (1-02-052)
-        $bankAccounts = Account::where('status', 1)
-            ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
-            ->where(function($q) {
-                $q->where('account_code', 'like', '1-02-052%')
-                  ->orWhere('title', 'like', '%Bank%');
-            })
-            ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
-            ->get();
+        [$cashAccounts, $bankAccounts] = $this->getCashAndBankAccounts($branchId);
 
         // Fetch Expense Accounts (5-01, 5-02)
         $expenseAccounts = Account::where('status', 1)
@@ -2440,31 +2422,7 @@ class VoucherController extends Controller
             ->exists();
         $isChequeLocked = $isGeneratedByChequeMgmt || ($linkedCheque && ! in_array($linkedCheque->status, [\App\Models\Cheque::STATUS_PENDING], true));
 
-        $cashAccounts = Account::where('status', 1)
-            ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
-            ->where(function($q) {
-                $q->where('account_code', 'like', '1-02-040%')
-                  ->orWhere(function($sub) {
-                      $sub->where('account_code', 'not like', '5-%')
-                          ->whereHas('head', fn($h) => $h->where('type', '!=', 'Expense')->where('name', 'not like', '%Expense%'))
-                          ->where('title', 'like', '%Cash%');
-                  });
-            })
-            ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
-            ->get();
-
-        $bankAccounts = Account::where('status', 1)
-            ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
-            ->where(function($q) {
-                $q->where('account_code', 'like', '1-02-052%')
-                  ->orWhere(function($sub) {
-                      $sub->where('account_code', 'not like', '5-%')
-                          ->whereHas('head', fn($h) => $h->where('type', '!=', 'Expense')->where('name', 'not like', '%Expense%'))
-                          ->where('title', 'like', '%Bank%');
-                  });
-            })
-            ->when($branchId, fn($q) => $q->where('branch_id', $branchId))
-            ->get();
+        [$cashAccounts, $bankAccounts] = $this->getCashAndBankAccounts($branchId);
 
         $expenseAccounts = Account::where('status', 1)
             ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
@@ -2725,5 +2683,43 @@ class VoucherController extends Controller
         }
 
         return view('admin_panel.vochers.unified_print', compact('voucher', 'rows'));
+    }
+
+    /**
+     * Fetch active Cash and Bank accounts for the given branch by code, title, or AccountHead name.
+     * Excludes Expense-head accounts (e.g. "CDR PAID FROM CASH") from Cash/Bank lists.
+     */
+    private function getCashAndBankAccounts(?int $branchId): array
+    {
+        $baseQuery = fn() => Account::where('status', 1)
+            ->where(fn($q) => $q->whereNull('is_active')->orWhere('is_active', 1))
+            ->when($branchId, fn($q) => $q->where('branch_id', $branchId));
+
+        $nonExpense = fn($sub) => $sub->where('account_code', 'not like', '5-%')
+            ->whereHas('head', fn($h) => $h->where('type', '!=', 'Expense')->where('name', 'not like', '%Expense%'));
+
+        $cashAccounts = $baseQuery()
+            ->where(function($q) use ($nonExpense) {
+                $q->where('account_code', 'like', '1-02-040%')
+                  ->orWhere(function($sub) use ($nonExpense) {
+                      $nonExpense($sub);
+                      $sub->where(fn($t) => $t->where('title', 'like', '%Cash%')
+                          ->orWhereHas('head', fn($h) => $h->where('name', 'like', '%Cash%')));
+                  });
+            })
+            ->get();
+
+        $bankAccounts = $baseQuery()
+            ->where(function($q) use ($nonExpense) {
+                $q->where('account_code', 'like', '1-02-052%')
+                  ->orWhere(function($sub) use ($nonExpense) {
+                      $nonExpense($sub);
+                      $sub->where(fn($t) => $t->where('title', 'like', '%Bank%')
+                          ->orWhereHas('head', fn($h) => $h->where('name', 'like', '%Bank%')));
+                  });
+            })
+            ->get();
+
+        return [$cashAccounts, $bankAccounts];
     }
 }
