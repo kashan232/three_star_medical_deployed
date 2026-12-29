@@ -103,7 +103,20 @@ class PurchaseController extends Controller
 
                 if ($batch) {
                     $resolvedBatches[$item->id] = $batch;
-                    $usedInSales = DB::table('sale_item_batches')->where('product_batch_id', $batch->id)->exists();
+                    $usedInPostedSale = DB::table('sale_item_batches as sib')
+                        ->join('sale_items as si', 'si.id', '=', 'sib.sale_item_id')
+                        ->join('sales as s', 's.id', '=', 'si.sale_id')
+                        ->where('sib.product_batch_id', $batch->id)
+                        ->whereNull('sib.delivery_note_item_id')
+                        ->whereIn('s.sale_status', ['post', 'posted'])
+                        ->exists();
+                    $usedInActiveDc = DB::table('sale_item_batches as sib')
+                        ->join('delivery_note_items as dni', 'dni.id', '=', 'sib.delivery_note_item_id')
+                        ->join('delivery_notes as dn', 'dn.id', '=', 'dni.dc_note_id')
+                        ->where('sib.product_batch_id', $batch->id)
+                        ->where('dn.status', '!=', 'cancelled')
+                        ->exists();
+                    $usedInSales = $usedInPostedSale || $usedInActiveDc;
                     if (((float) $batch->qty_remaining + 0.001 < (float) $batch->qty_received) || $usedInSales) {
                         $dispLot = $batch->batch_number ?: ($rawBatchNo ?: 'NO-BATCH');
                         $prodName = $item->product->item_name ?? ('Product #' . $item->product_id);

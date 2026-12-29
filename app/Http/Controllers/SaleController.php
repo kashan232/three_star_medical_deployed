@@ -1320,6 +1320,11 @@ class SaleController extends Controller
                             $batch->save();
                         }
                     }
+
+                    DB::table('sale_item_batches')
+                        ->where('sale_item_id', $item->id)
+                        ->whereNull('delivery_note_item_id')
+                        ->delete();
                 }
             }
 
