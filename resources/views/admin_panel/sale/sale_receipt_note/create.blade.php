@@ -1773,13 +1773,7 @@
                     p.packings.forEach(pkg => {
                         let f = parseInt(pkg.pieces_per_box) || 1;
                         if (f <= 1) {
-                            let match = pkg.name ? pkg.name.match(/1[xX](\d+)/) : null;
-                            if (!match && p.item_name) match = p.item_name.match(/1[xX](\d+)/);
-                            if (match && parseInt(match[1]) > 0) {
-                                f = parseInt(match[1]);
-                            } else {
-                                f = parseInt(p.uom || p.pieces_per_box) || 1;
-                            }
+                            f = parseInt(p.uom || p.pieces_per_box) || 1;
                         }
                         if (seenFactors[f]) return;
                         seenFactors[f] = true;
@@ -1788,12 +1782,6 @@
                 } else {
                     // 2. Base Unit (Only add if NO specialized packings exist)
                     let bPpb = parseInt(p.uom || p.pieces_per_box) || 1;
-                    if (bPpb <= 1 && p.item_name) {
-                        let match = p.item_name.match(/1[xX](\d+)/);
-                        if (match && parseInt(match[1]) > 0) {
-                            bPpb = parseInt(match[1]);
-                        }
-                    }
                     let bName = p.uom_name || (p.unit ? p.unit.name : 'Pcs');
                     if (!bName || bName.toLowerCase() === 'piece' || bName.toLowerCase() === 'pcs') {
                         bName = '1x' + bPpb;
@@ -2405,12 +2393,6 @@
             var $opt = $(this).find('option:selected');
             
             var factor = parseFloat($opt.attr('data-ppb') || $opt.data('ppb')) || 1;
-            if (factor <= 1) {
-                var optText = $opt.text();
-                if (optText && optText.match(/1[xX](\d+)/)) {
-                    factor = parseInt(optText.match(/1[xX](\d+)/)[1]);
-                }
-            }
             var price  = $opt.data('price');
             var pkgId  = $(this).val();
 

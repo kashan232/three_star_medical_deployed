@@ -670,9 +670,6 @@
                                                 $seenFactors = [];
                                                 foreach ($packingsList as $pkg) {
                                                     $f = (int) ($pkg->pieces_per_box ?: 1);
-                                                    if ($f <= 1 && !empty($pkg->name) && preg_match('/1[xX](\d+)/', $pkg->name, $m)) {
-                                                        $f = (int) $m[1];
-                                                    }
                                                     if ($f <= 1 && $prod && ($prod->pieces_per_box ?? 1) > 1) {
                                                         $f = (int) $prod->pieces_per_box;
                                                     }
@@ -1244,9 +1241,6 @@
                     if (data.packings && data.packings.length > 0) {
                         data.packings.forEach(function(pkg) {
                             let f = parseInt(pkg.pieces_per_box) || 1;
-                            if (f <= 1 && pkg.name && pkg.name.match(/1[xX](\d+)/)) {
-                                f = parseInt(pkg.name.match(/1[xX](\d+)/)[1]) || 1;
-                            }
                             if (f <= 1) f = parseInt(data.uom || data.pieces_per_box) || 1;
                             if (seenFactors[f]) return; 
                             seenFactors[f] = true;
@@ -1254,9 +1248,6 @@
                         });
                     } else {
                         let bPpb = parseInt(data.uom || data.pieces_per_box) || 1;
-                        if (bPpb <= 1 && data.item_name && data.item_name.match(/1[xX](\d+)/)) {
-                            bPpb = parseInt(data.item_name.match(/1[xX](\d+)/)[1]) || 1;
-                        }
                         let bName = data.uom_name || 'Pcs';
                         if (!bName || bName.toLowerCase() === 'piece' || bName.toLowerCase() === 'pcs') {
                             bName = bPpb > 1 ? ('1x' + bPpb) : 'Piece';
@@ -1287,12 +1278,6 @@
                 var $r = $(this).closest('tr');
                 var $opt = $(this).find('option:selected');
                 var factor = parseFloat($opt.attr('data-ppb') || $opt.data('ppb') || $opt.attr('data-factor') || $opt.data('factor')) || 1;
-                if (factor <= 1) {
-                    var optText = $opt.text();
-                    if (optText && optText.match(/1[xX](\d+)/)) {
-                        factor = parseInt(optText.match(/1[xX](\d+)/)[1]) || 1;
-                    }
-                }
                 var sPrice = parseFloat($opt.attr('data-price') || $opt.data('price')) || 0;
                 var pId    = $(this).val();
 

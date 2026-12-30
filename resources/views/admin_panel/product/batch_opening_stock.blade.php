@@ -363,13 +363,6 @@
                                 $uom = $p->packings->first();
                                 $packName = $uom && !empty($uom->name) ? $uom->name : null;
                                 $ppbVal   = $uom && $uom->pieces_per_box > 0 ? (int)$uom->pieces_per_box : ($p->pieces_per_box > 0 ? (int)$p->pieces_per_box : 1);
-                                if ($ppbVal <= 1) {
-                                    if ($packName && preg_match('/1[xX](\d+)/', $packName, $m)) {
-                                        $ppbVal = (int)$m[1];
-                                    } elseif (preg_match('/1[xX](\d+)/', $p->item_name, $m)) {
-                                        $ppbVal = (int)$m[1];
-                                    }
-                                }
                                 if (!$packName || $packName === '1X1') {
                                     $packName = "1X{$ppbVal}";
                                 }
@@ -483,17 +476,6 @@
             if (optVal && $opt.length && optVal !== '') {
                 packName = $opt.attr('data-packname') || $opt.data('packname') || '';
                 ppb = parseInt($opt.attr('data-ppb') || $opt.data('ppb')) || 1;
-
-                if (ppb <= 1) {
-                    if (packName && packName.match(/1[xX](\d+)/)) {
-                        ppb = parseInt(packName.match(/1[xX](\d+)/)[1]);
-                    } else {
-                        const optText = $opt.text();
-                        if (optText && optText.match(/1[xX](\d+)/)) {
-                            ppb = parseInt(optText.match(/1[xX](\d+)/)[1]);
-                        }
-                    }
-                }
                 if (!packName || packName === '1X1') {
                     packName = `1X${ppb}`;
                 }
@@ -539,12 +521,6 @@
                 const optVal = $pSel.val();
                 const $opt = optVal ? $pSel.find('option[value="' + optVal + '"]') : $();
                 let ppb = parseInt($opt.attr('data-ppb') || $opt.data('ppb')) || 1;
-                if (ppb <= 1) {
-                    const packName = $opt.attr('data-packname') || '';
-                    if (packName && packName.match(/1[xX](\d+)/)) {
-                        ppb = parseInt(packName.match(/1[xX](\d+)/)[1]);
-                    }
-                }
 
                 totalCartons += boxes;
                 totalLoose += loose;
